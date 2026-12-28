@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="assets/bloodle.png" width="144" height="144" alt="Bloodle Sunset Edition: a reader on an open book inside a ruby drop">
-</p>
-
-<h1 align="center">Bloodle</h1>
+<h1 align="center">
+  <img src="assets/bloodle-title.png" width="100%" alt="Bloodle">
+</h1>
 
 **Send articles and Markdown notes to your Kindle from the terminal.** Bloodle makes an EPUB 3 on your computer and sends it through Apple Mail or SMTP. You can also keep the EPUB and read it in any compatible app.
 
