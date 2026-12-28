@@ -66,6 +66,32 @@ priv fn kindle_address(to: str) -> bool {
     mailbox(to) && (to.ends_with("@kindle.com") || to.ends_with("@free.kindle.com"))
 }
 
+// Keep paths, MIME headers and curl form syntax out of article-controlled names.
+priv fn epub_filename(title: str) -> str {
+    let name = ""
+    let space = false
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < title.len() {
+        let c = std.text.decode_char(title, i).c
+        let end = std.text.next_grapheme(title, i)
+        let part = title[i..end]
+        i = end
+        let letter = std.text.is_alphanumeric(c)
+        if !letter && (name.is_empty() || !"-.&'’–—()+".contains(part)) {
+            space = !name.is_empty()
+            continue
+        }
+        if name.len() + part.len() + (if space { 1 } else { 0 }) > 180 { break }
+        if space { name.push(" ") }
+        space = false
+        name.push(part)
+        if letter || part == ")" || part == "+" { last = name.len() }
+    }
+    if last == 0 { return "Bloodle.epub" }
+    "${name[0..last]}.epub"
+}
+
 priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.os.Libc } {
     let to = settings.kindle
     let sender = settings.sender
@@ -75,20 +101,12 @@ priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sy
     }
     if (via == "smtp" || !sender.is_empty()) && !mailbox(sender) { return error("set BLOODLE_FROM to an approved email address") }
 
-    // A web page controls its title. Keep curl form syntax and header characters out of filenames.
-    let name = ""
-    for i in 0..title.len() {
-        if name.len() >= 80 { break }
-        if std.text.is_ascii_alnum(title.byte(i)) {
-            name.push(title[i..i + 1])
-        } else if !name.is_empty() && !name.ends_with("-") { name.push("-") }
-    }
-    if name.is_empty() { name = "bloodle" }
+    let name = epub_filename(title)
 
     if via == "mail" {
         let dir = std.os.temp_dir(std.sys.temp_dir(), "bloodle") ?? return error("cannot create a private attachment directory")
         defer { std.sys.Fs.remove_tree(dir) ?? std.sys.Stdio.eprintln("bloodle: could not remove $dir") }
-        let path = std.path.join(dir, "$name.epub")
+        let path = std.path.join(dir, name)
         std.sys.Fs.write_atomic(path, data) ?? return error("cannot write the Mail attachment")
         let mail = std.sys.command("/usr/bin/osascript")
         mail.args = ["-e", MAIL_SCRIPT, "--", to.clone(), sender.clone(), path.clone()]
@@ -127,7 +145,7 @@ priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sy
         "--variable", "%BLOODLE_AUTH", "--expand-user", "{{BLOODLE_AUTH}}",
         "--mail-from", sender.clone(), "--mail-rcpt", to.clone(),
         "--header", "From: $sender", "--header", "To: $to", "--header", "Subject: Bloodle",
-        "--form", "=@-;filename=$name.epub;type=application/epub+zip;encoder=base64"]
+        "--form", "=@-;filename=$name;type=application/epub+zip;encoder=base64"]
     let child = std.sys.spawn_stdin(cmd) ?? return error("cannot start curl for SMTP delivery")
     if (try child.write_all(data)).is_err() {
         std.sys.PipeChild.abort(move child)

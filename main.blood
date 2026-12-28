@@ -2,7 +2,8 @@ namespace bloodle
 
 priv const USAGE: str = """
     Usage: bloodle init
-           bloodle convert <URL|note.md|-> -o <book.epub|-> [--title TITLE]
+           bloodle convert URL [-o <book.epub|->] [--title TITLE]
+           bloodle convert <note.md|-> -o <book.epub|-> [--title TITLE]
            bloodle send <URL|note.md|-> [--title TITLE] [--via mail|smtp]
            bloodle send <book.epub> [--via mail|smtp]
 
@@ -86,14 +87,16 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
         return 0
     }
     let send = args.len() >= 2 && args[0] == "send"
-    let convert = args.len() >= 4 && args[0] == "convert" && args[2] == "-o"
-    if !send && !convert {
+    let convert = args.len() >= 2 && args[0] == "convert"
+    let explicit = convert && args.len() >= 4 && args[2] == "-o"
+    let automatic = convert && !explicit && web(args[1])
+    if !send && !explicit && !automatic {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
     let via = ""
     let title_override: Option<str> = .None
-    let i: u64 = if send { 2 } else { 4 }
+    let i: u64 = if explicit { 4 } else { 2 }
     while i < args.len() {
         if i + 1 >= args.len() { return error("expected a value after ${args[i]}") }
         if args[i] == "--title" && title_override is .None {
@@ -151,12 +154,13 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
     if doc.title.is_empty() { return error("empty title") }
     let data = book(doc) ?? return error("cannot create EPUB")
     if send { return deliver(data, doc.title, settings) }
-    let output = args[3]
+    let output = if automatic { epub_filename(doc.title) } else { args[3].clone() }
     if output == "-" {
         std.sys.Stdio.write_out(data) ?? return error("cannot write stdout")
     } else {
         if std.sys.Fs.exists(output) ?? true { return error("refusing to overwrite $output") }
         std.sys.Fs.write_atomic(output, data) ?? return error("cannot write $output")
+        if automatic { std.sys.Stdio.eprintln("Saved $output") }
     }
     0
 }

@@ -46,6 +46,15 @@ Open `first.epub` in Apple Books or your preferred EPUB reader. Run `./bloodle -
 ### Web articles
 
 ```sh
+./bloodle convert 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/'
+```
+
+This saves `Endings and Beginnings.epub` in the current directory. `send` uses the same naming rules for the attachment. Bloodle prefers the article headline, removes matching site labels and keeps the author separate in the EPUB metadata. If there's no title, it uses the last part of the URL or the hostname, without query parameters.
+
+Use `--title` to choose the book title and automatic filename, or `-o` to choose just the output path. Bloodle removes unsafe filename characters and limits the filename stem to 180 bytes without shortening the title inside the EPUB.
+
+```sh
+./bloodle convert 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/' --title 'Year in Review'
 ./bloodle convert 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/' -o article.epub
 ```
 
