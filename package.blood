@@ -1,0 +1,7 @@
+Package {
+    name: "bloodle"
+    version: "0.1.0"
+    entry: "bloodle.main"
+    deps: [Dep { name: "md", source: .Blood }, Dep { name: "zip", source: .Blood }]
+    toolchain: "0.0.26"
+}
