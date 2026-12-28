@@ -1,0 +1,73 @@
+namespace bloodle
+
+priv extern service Typography {
+    fn draw(mut mask: [u8], width: i32, text: [u8], size: i32, serif: i32) -> i32 = "bloodle_typeset"
+}
+
+// Fit the cover only. The EPUB metadata and contents keep the complete text.
+priv fn typeset(mut mask: [u8], text: str, maximum: i32, minimum: i32, serif: i32) -> bool needs { Typography } {
+    let end = if text.len() > 1024 { text.floor_char_boundary(1024) } else { text.len() }
+    let size = maximum
+    let label = if end == text.len() { text.clone() } else { "${text[0..end].trim()}…" }
+    while end > 0 {
+        if Typography.draw(mut mask, 880, label, size, serif) == 1 { return true }
+        if size > minimum { size -= 4 }
+        else {
+            end = text.floor_char_boundary(end * 3 / 4)
+            label = "${text[0..end].trim()}…"
+        }
+    }
+    false
+}
+
+priv fn cover(doc: Document) -> Vec<u8> needs { Typography } fails { image.Error, std.NotFound } {
+    let mask = Vec.filled<u8>(880 * 900, 0)
+    let heading = if doc.publication.is_empty() { "B L O O D L E" } else { std.text.upper(doc.publication) }
+    if !typeset(mut mask.slice_mut(880 * 40, 880 * 150), heading, 36, 24, 0) { fail NotFound {} }
+    let bottom: u64 = if doc.author.is_empty() { 890 } else { 715 }
+    let title = std.text.join(doc.title.split_whitespace(), " ")
+    if !typeset(mut mask.slice_mut(880 * 200, 880 * bottom), title, 124, 48, 1) { fail NotFound {} }
+    if !doc.author.is_empty() && !typeset(mut mask.slice_mut(880 * 735, 880 * 875), doc.author, 52, 32, 0) { fail NotFound {} }
+
+    // The concentric sunset rises from the curved pages of an open book.
+    let pixels = Vec.with_capacity<u8>(1000 * 1600 * 4)
+    for y in 0..1600 {
+        for x in 0..1000 {
+            let dx = if x < 500 { 500 - x } else { x - 500 }
+            let color: u32 = 0xfff5df
+            if y < 900 {
+                if y >= 174 && y < 178 && dx <= 440 { color = 0xa32b37 }
+                else if x >= 60 && x < 940 {
+                    let ink = mask[y * 880 + x - 60].to_u32()
+                    let paper = 255u32 - ink
+                    pixels.push(((255 * paper + 38 * ink) / 255).to_u8())
+                    pixels.push(((245 * paper + 16 * ink) / 255).to_u8())
+                    pixels.push(((223 * paper + 34 * ink) / 255).to_u8())
+                    pixels.push(255)
+                    continue
+                }
+            } else {
+                let edge = 500 - dx
+                let page = 1210 + edge * edge / 1250
+                if y >= page + 78 { color = 0x261022 }
+                else if y >= page + 52 { color = 0xfff5df }
+                else if y >= page + 12 { color = 0x60152c }
+                else if y >= page { color = 0xfff5df }
+                else {
+                    let dy = 1420 - y
+                    let radius = dx * dx + dy * dy
+                    if radius < 170 * 170 { color = 0xffe896 }
+                    else if radius < 260 * 260 { color = 0xffae47 }
+                    else if radius < 350 * 350 { color = 0xff6332 }
+                    else if radius < 435 * 435 { color = 0xe52138 }
+                    else if radius < 520 * 520 { color = 0x991339 }
+                }
+            }
+            pixels.push((color >> 16).to_u8())
+            pixels.push(((color >> 8) & 255).to_u8())
+            pixels.push((color & 255).to_u8())
+            pixels.push(255)
+        }
+    }
+    image.png_encode(image.Image { w: 1000, h: 1600, pixels })?
+}

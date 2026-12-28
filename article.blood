@@ -102,7 +102,7 @@ priv fn article(src: str, url: str) -> Option<Document> needs { Html, std.mem.Ar
     let metadata = "<dc:source>$source</dc:source>"
     if !author.is_empty() { metadata.push("<dc:creator>${escape(author)}</dc:creator>") }
     if !date.is_empty() { metadata.push("<dc:date>${escape(date)}</dc:date>") }
-    .Some(Document { title, body, metadata, sections })
+    .Some(Document { title, body, author, publication: site, metadata, sections })
 }
 
 priv fn download(url: str) -> Option<Document> needs { Html, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
@@ -141,7 +141,7 @@ test "article titles keep subtitles and omit site labels and query parameters" {
 }
 
 test "article EPUB keeps readable text, metadata and resolved web links only" {
-    provide { Html, std.mem.Arena, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+    provide { Html, Typography, std.mem.Arena, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let html = """
             <meta name="author" content="A &amp; B"><title>Site</title>
             <main><p>Promo</p><article><h1>Tea &amp; Coffee</h1><nav>Menu</nav>

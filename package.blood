@@ -2,11 +2,18 @@ Package {
     name: "bloodle"
     version: "0.1.0"
     entry: "bloodle.main"
-    deps: [Dep { name: "md", source: .Blood }, Dep { name: "zip", source: .Blood }]
+    deps: [Dep { name: "md", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }]
     toolchain: "0.0.26"
     ffi: Ffi {
         symbols: ["bloodle_*"]
-        common: Link { c_sources: ["html.c"], libs: ["xml2"] }
-        linux: Link { c_flags: ["-I/usr/include/libxml2"] }
+        common: Link { c_sources: ["html.c", "type.c"], libs: ["xml2"] }
+        macos: Link { frameworks: ["CoreText", "CoreGraphics", "CoreFoundation"] }
+        linux: Link {
+            c_flags: ["-I/usr/include/libxml2", "-I/usr/include/pango-1.0", "-I/usr/include/cairo",
+                      "-I/usr/include/harfbuzz", "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include",
+                      "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+                      "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include"]
+            libs: ["pangocairo-1.0", "pango-1.0", "gobject-2.0", "cairo"]
+        }
     }
 }

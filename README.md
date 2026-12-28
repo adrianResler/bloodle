@@ -14,14 +14,16 @@
 
 Bloodle runs on macOS and Linux. It fetches articles directly from the source website. Markdown conversion works offline. You don't need a Bloodle account or a conversion service.
 
+Every new EPUB gets a locally generated sunset cover with the book title and, when available, the article's author and publication. Use `--title` to change the title on the cover and in your library. Very long titles may end in an ellipsis on the cover only. Bloodle sends existing EPUBs unchanged.
+
 [Build from source](#build-from-source) · [Set up Kindle delivery](#set-up-kindle-delivery) · [Convert without sending](#convert-without-sending) · [Contribute](CONTRIBUTING.md)
 
 ## Build from source
 
-Bloodle is written in [Blood](https://blood-lang.org/) with a small C bridge to libxml2. Install Git and the prerequisites for your platform:
+Bloodle is written in [Blood](https://blood-lang.org/) with C bridges for HTML parsing and system fonts. Install Git and the prerequisites for your platform:
 
 - macOS 15+ on Apple Silicon: install Xcode Command Line Tools with `xcode-select --install`. In the terminal where you'll build or test, run `export CPATH="$(xcrun --show-sdk-path)/usr/include/libxml2"`.
-- Linux (x86-64 or arm64): install Clang 16+, curl and libxml2 development headers (`libxml2-dev` on Debian and Ubuntu). Check [Blood's system requirements](https://github.com/anomalyco/blood/tree/v0.0.26#get-started) for CPU and glibc versions.
+- Linux (x86-64 or arm64): install Clang 16+, curl, the libxml2 and Pango/Cairo development headers, and fonts (`libxml2-dev libpango1.0-dev libcairo2-dev fonts-dejavu-core` on Debian and Ubuntu). Install fonts for the scripts you read. Check [Blood's system requirements](https://github.com/anomalyco/blood/tree/v0.0.26#get-started) for CPU and glibc versions.
 
 Install the [Blood toolchain](https://blood-lang.org/) if you don't have it. The project pins version 0.0.26.
 

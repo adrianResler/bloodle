@@ -49,7 +49,7 @@ priv fn confirm(question: str) -> bool needs { std.sys.Stdio } {
     answer == "y" || answer == "Y" || answer == "yes"
 }
 
-priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } {
+priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, Typography, std.os.Libc } {
     let path = config_path() ?? return error("set HOME or XDG_CONFIG_HOME before setup")
     let config = load_settings() ?? return error("cannot read $path; repair or move it before setup")
     std.sys.Stdio.eprintln("Bloodle setup\nFind your Kindle address in Amazon → Preferences → Personal Document Settings.\nPress Enter to keep a default, or Ctrl-C to cancel.")
@@ -151,7 +151,7 @@ priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
 }
 
 test "init saves only delivery settings and preserves them on cancellation" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, std.os.Libc } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Typography, std.os.Libc } {
         std.sys.Env.Test.set("XDG_CONFIG_HOME", "/settings")
         std.sys.Env.Test.set("BLOODLE_SMTP_PASSWORD", "test-only")
         let method = if std.os.target() is .MacOs { "smtp\n" } else { "" }

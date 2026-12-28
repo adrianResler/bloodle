@@ -16,6 +16,8 @@ priv const USAGE: str = """
 priv struct Document {
     title: str
     body: str
+    author: str = ""
+    publication: str = ""
     metadata: str = ""
     sections: Vec<str> = []
 }
@@ -24,7 +26,7 @@ priv fn escape(text: str) -> str {
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-priv fn book(doc: Document) -> Vec<u8> needs { std.sys.Clock, std.sys.Random } fails { zip.Error, std.os.Errno } {
+priv fn book(doc: Document) -> Vec<u8> needs { std.sys.Clock, std.sys.Random, Typography } fails { zip.Error, std.os.Errno, image.Error, std.NotFound } {
     let title = escape(doc.title)
     let id = std.Uuid.v4()?
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
@@ -37,19 +39,30 @@ priv fn book(doc: Document) -> Vec<u8> needs { std.sys.Clock, std.sys.Random } f
           <rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles>
         </container>
         """, .Deflated)?
+    let png = cover(doc)?
+    archive.put("cover.png", png, .Stored)?
+    archive.put("cover.xhtml", """
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+          <head><title>$title</title><style>@page { margin: 0 } body { margin: 0; text-align: center } img { max-width: 100%; max-height: 100vh }</style></head>
+          <body epub:type="cover"><div><img src="cover.png" alt="$title" /></div></body>
+        </html>
+        """, .Deflated)?
     archive.put("book.opf", """
         <package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid">
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="uid">urn:uuid:$id</dc:identifier>
             <dc:title>$title</dc:title><dc:language>en</dc:language>
             ${doc.metadata}
+            <meta name="cover" content="cover-image"/>
             <meta property="dcterms:modified">${modified}Z</meta>
           </metadata>
           <manifest>
+            <item id="cover-image" href="cover.png" media-type="image/png" properties="cover-image"/>
+            <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
             <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
             <item id="note" href="note.xhtml" media-type="application/xhtml+xml"/>
           </manifest>
-          <spine><itemref idref="note"/></spine>
+          <spine><itemref idref="cover"/><itemref idref="note"/></spine>
         </package>
         """, .Deflated)?
     let items = "<li><a href=\"note.xhtml\">$title</a></li>"
@@ -77,10 +90,10 @@ priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
-    provide { Html, std.mem.Arena, std.os.Libc } { run(std.os.args()) }
+    provide { Html, Typography, std.mem.Arena, std.os.Libc } { run(std.os.args()) }
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Html, std.mem.Arena, std.os.Libc } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Html, Typography, std.mem.Arena, std.os.Libc } {
     if args.len() == 1 && args[0] == "init" { return setup() }
     if args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.write_out("$USAGE\n") ?? return 1
@@ -166,7 +179,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
 }
 
 test "send uses the platform default and respects the delivery override" {
-    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, std.mem.Arena, std.os.Libc } {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, Typography, std.mem.Arena, std.os.Libc } {
         std.sys.Env.Test.set("BLOODLE_KINDLE", "reader@kindle.com")
         std.sys.Env.Test.set("BLOODLE_FROM", "invalid")
         std.sys.Stdio.Capture.feed_text("# Notes")
@@ -189,7 +202,7 @@ test "send uses the platform default and respects the delivery override" {
 }
 
 test "convert preserves Markdown, escapes metadata and protects existing notes" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, std.mem.Arena, std.os.Libc } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, Typography, std.mem.Arena, std.os.Libc } {
         let note = "# A & B\n\n**Café**  \nnext\n\n---\n\n`<tag>`"
         std.sys.write_text("note.md", note)?
         assert run(["convert", "note.md", "-o", "book.epub"]) == 0
@@ -197,6 +210,12 @@ test "convert preserves Markdown, escapes metadata and protects existing notes" 
         let opts = zip.Options.default()
         let metadata = std.text.from_utf8(archive.bytes("book.opf", opts)?)?
         assert metadata.contains("<dc:title>A &amp; B</dc:title>")
+        assert metadata.contains("properties=\"cover-image\"")
+        assert metadata.contains("<itemref idref=\"cover\"/><itemref idref=\"note\"/>")
+        let front = std.text.from_utf8(archive.bytes("cover.xhtml", opts)?)?
+        assert front.contains("src=\"cover.png\"") && front.contains("alt=\"A &amp; B\"")
+        let png = image.decode(archive.bytes("cover.png", opts)?, image.Caps.default())?
+        assert png.w == 1000 && png.h == 1600
         let page = std.text.from_utf8(archive.bytes("note.xhtml", opts)?)?
         assert page.contains("<strong>Café</strong><br />")
         assert page.contains("<hr />")
