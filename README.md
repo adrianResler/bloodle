@@ -1,4 +1,8 @@
-# Bloodle
+<p align="center">
+  <img src="assets/bloodle.png" width="144" height="144" alt="Bloodle Sunset Edition: a reader on an open book inside a ruby drop">
+</p>
+
+<h1 align="center">Bloodle</h1>
 
 **Send articles and Markdown notes to your Kindle from the terminal.** Bloodle makes an EPUB 3 on your computer and sends it through Apple Mail or SMTP. You can also keep the EPUB and read it in any compatible app.
 
@@ -52,7 +56,7 @@ Extraction is best effort. Bloodle doesn't run JavaScript, use browser logins or
 ### Markdown notes
 
 ```sh
-./bloodle convert README.md -o guide.epub
+./bloodle convert CONTRIBUTING.md -o guide.epub
 printf 'One **small** note.\n' | ./bloodle convert - -o note.epub --title 'Weekend reading'
 ```
 
@@ -80,7 +84,7 @@ Open Mail and make sure you can send from your approved address. If you use Gmai
 
 ```sh
 ./bloodle send 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/'
-./bloodle send README.md --via mail
+./bloodle send CONTRIBUTING.md --via mail
 printf 'Read **later**.\n' | ./bloodle send - --title 'Reminder'
 ./bloodle send article.epub
 ```
@@ -89,7 +93,7 @@ Each command sends one message without a compose preview. On first use, allow yo
 
 ### SMTP (Linux default, optional on macOS)
 
-Use `./bloodle send README.md --via smtp` to select SMTP explicitly. This requires curl 8.3+ with SMTP support and a provider that accepts password-based SMTP over TLS. On macOS Bloodle uses `/usr/bin/curl`. Choose `smtp` during setup, or configure delivery entirely through the environment:
+Use `./bloodle send CONTRIBUTING.md --via smtp` to select SMTP explicitly. This requires curl 8.3+ with SMTP support and a provider that accepts password-based SMTP over TLS. On macOS Bloodle uses `/usr/bin/curl`. Choose `smtp` during setup, or configure delivery entirely through the environment:
 
 ```sh
 export BLOODLE_KINDLE='your-device@kindle.com'
