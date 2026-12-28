@@ -38,4 +38,48 @@ Use `-` for standard input or output. Supply UTF-8 Markdown. Bloodle uses a lead
 
 This first version makes a single English-language chapter. It supports lists, tables, code blocks and web links. Use absolute links: other files are not bundled. Raw HTML appears as text. Notes containing images are rejected until embedding is supported.
 
-To read the book on Kindle, upload the EPUB to [Send to Kindle](https://www.amazon.com/sendtokindle). Direct delivery is planned.
+## Send directly to Kindle
+
+`send` uses Apple Mail on macOS and SMTP on Linux. To skip email entirely, use `convert` and upload the result to [Send to Kindle](https://www.amazon.com/sendtokindle).
+
+In Amazon's **Manage Your Content and Devices → Preferences → Personal Document Settings**, find your Send to Kindle address and add your sender address to the approved email list. Set your Kindle address in your shell, replacing the example below. Add the export to `~/.zshrc` to keep it across Terminal sessions on macOS.
+
+```sh
+export BLOODLE_KINDLE='your-device@kindle.com'
+```
+
+### Apple Mail (macOS default)
+
+Open Mail and make sure you can send from your approved address. If you use Gmail, add your Google account in Mail first. Bloodle needs no app password or SMTP settings. It uses Mail's default sender unless you set `BLOODLE_FROM` to an enabled Mail address.
+
+```sh
+./bloodle send 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/'
+./bloodle send README.md --via mail
+printf 'Read **later**.\n' | ./bloodle send - --title 'Reminder'
+./bloodle send article.epub
+```
+
+Each command sends one message without a compose preview. On first use, allow your terminal to control Mail under **System Settings → Privacy & Security → Automation**. Bloodle removes its temporary EPUB copy after the handoff. If Mail fails, Bloodle won't retry via SMTP. Check Outbox and Sent before resending.
+
+### SMTP (Linux default, optional on macOS)
+
+Use `./bloodle send README.md --via smtp` to select SMTP explicitly, even on a Mac with Mail configured. This requires curl 8.3+ with SMTP support and a provider that accepts password-based SMTP over TLS. On macOS Bloodle uses `/usr/bin/curl`. Set your approved sender and provider endpoint in addition to `BLOODLE_KINDLE`:
+
+```sh
+export BLOODLE_FROM='you@gmail.com'
+export BLOODLE_SMTP_URL='smtps://smtp.gmail.com:465'
+```
+
+Use `smtps://host:465` for implicit TLS or `smtp://host:587` for required STARTTLS. Set `BLOODLE_SMTP_USER` if your login differs from `BLOODLE_FROM`.
+
+On macOS, run this once and enter the app password at the prompt. Keep `-w` last so the password stays out of command history. Repeat if the server or login changes.
+
+```sh
+security add-generic-password -U -s "bloodle:$BLOODLE_SMTP_URL" -a "${BLOODLE_SMTP_USER:-$BLOODLE_FROM}" -w
+```
+
+On Linux, supply `BLOODLE_SMTP_PASSWORD` through your password manager. This environment variable also overrides Keychain on macOS. Don't put your password in a shell profile.
+
+### After sending
+
+An existing `.epub` is attached unchanged, so `--title` only applies to new conversions. Success means Apple Mail or your SMTP server accepted the message. Check your inbox for Amazon verification or rejection messages, then sync your Kindle.

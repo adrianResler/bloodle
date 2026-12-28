@@ -1,6 +1,15 @@
 namespace bloodle
 
-priv const USAGE: str = "Usage: bloodle convert <URL|note.md|-> -o <book.epub|-> [--title TITLE]\n"
+priv const USAGE: str = """
+    Usage: bloodle convert <URL|note.md|-> -o <book.epub|-> [--title TITLE]
+           bloodle send <URL|note.md|-> [--title TITLE] [--via mail|smtp]
+           bloodle send <book.epub> [--via mail|smtp]
+
+    Set BLOODLE_KINDLE to your Kindle address. macOS uses Apple Mail by default.
+    Set BLOODLE_FROM to select a Mail sender, or leave it unset for Mail's default.
+    SMTP (default on Linux) requires BLOODLE_FROM, BLOODLE_SMTP_URL and
+    BLOODLE_SMTP_PASSWORD or macOS Keychain. BLOODLE_SMTP_USER defaults to BLOODLE_FROM.
+    """
 
 priv struct Document {
     title: str
@@ -66,20 +75,48 @@ priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
-    provide { Html, std.mem.Arena } { run(std.os.args()) }
+    provide { Html, std.mem.Arena, std.os.Libc } { run(std.os.args()) }
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Html, std.mem.Arena } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Html, std.mem.Arena, std.os.Libc } {
     if args.len() == 1 && args[0] == "--help" {
-        std.sys.Stdio.write_out(USAGE) ?? return 1
+        std.sys.Stdio.write_out("$USAGE\n") ?? return 1
         return 0
     }
-    if (args.len() != 4 && args.len() != 6) || args[0] != "convert" || args[2] != "-o" || (args.len() == 6 && args[4] != "--title") {
+    let send = args.len() >= 2 && args[0] == "send"
+    let convert = args.len() >= 4 && args[0] == "convert" && args[2] == "-o"
+    if !send && !convert {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
+    let via = ""
+    let title_override: Option<str> = .None
+    let i: u64 = if send { 2 } else { 4 }
+    while i < args.len() {
+        if i + 1 >= args.len() { return error("expected a value after ${args[i]}") }
+        if args[i] == "--title" && title_override is .None {
+            title_override = .Some(args[i + 1].trim())
+        } else if send && args[i] == "--via" && via.is_empty() {
+            via = args[i + 1].clone()
+            if via != "mail" && via != "smtp" { return error("--via must be mail or smtp") }
+        } else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        i += 2
+    }
+    if via.is_empty() { via = if std.os.target() is .MacOs { "mail" } else { "smtp" } }
+    if via == "mail" && !(std.os.target() is .MacOs) { return error("Apple Mail requires macOS; use --via smtp") }
     let input = args[1]
-    let output = args[3]
+    if send && !web(input) && input.ends_with(".epub") {
+        if title_override is .Some(_) { return error("cannot change the title of an existing EPUB") }
+        let bytes = std.sys.Fs.read(input) ?? return error("cannot read $input")
+        let archive = zip.Archive.from_bytes(bytes) ?? return error("invalid EPUB")
+        let mime = archive.bytes("mimetype", zip.Options.default()) ?? return error("missing EPUB mimetype")
+        if (std.text.from_utf8(mime) ?? "") != "application/epub+zip" { return error("invalid EPUB mimetype") }
+        let file = std.path.file_name(input) ?? return error("invalid EPUB path")
+        return deliver(bytes, file[0..file.len() - 5], via)
+    }
     let doc = if web(input) {
         let .Some(page) = download(input) else { return error("could not load a readable HTML article (requires curl)") }
         page
@@ -102,9 +139,11 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clo
         if body.contains("<img ") { return error("image embedding is not supported yet") }
         Document { title, body }
     }
-    if args.len() == 6 { doc.title = args[5].trim() }
+    if title_override is .Some(title) { doc.title = title.clone() }
     if doc.title.is_empty() { return error("empty title") }
     let data = book(doc) ?? return error("cannot create EPUB")
+    if send { return deliver(data, doc.title, via) }
+    let output = args[3]
     if output == "-" {
         std.sys.Stdio.write_out(data) ?? return error("cannot write stdout")
     } else {
@@ -114,8 +153,31 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clo
     0
 }
 
+test "send uses the platform default and respects the delivery override" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, std.mem.Arena, std.os.Libc } {
+        std.sys.Env.Test.set("BLOODLE_KINDLE", "reader@kindle.com")
+        std.sys.Env.Test.set("BLOODLE_FROM", "invalid")
+        std.sys.Stdio.Capture.feed_text("# Notes")
+        assert run(["send", "-", "--via", "mail", "--title", "Notes"]) == 1
+        let mail = std.sys.Stdio.Capture.stderr_text()?
+        if std.os.target() is .MacOs { assert mail.contains("BLOODLE_FROM") }
+        else { assert mail.contains("requires macOS") }
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Env.Test.unset("BLOODLE_FROM")
+        std.sys.Stdio.Capture.feed_text("# Notes")
+        assert run(["send", "-", "--title", "Notes", "--via", "smtp"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("BLOODLE_FROM")
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text("# Notes")
+        assert run(["send", "-"]) == 1
+        let result = std.sys.Stdio.Capture.stderr_text()?
+        if std.os.target() is .MacOs { assert result.contains("Apple Mail did not confirm") }
+        else { assert result.contains("BLOODLE_FROM") }
+    }
+}
+
 test "convert preserves Markdown, escapes metadata and protects existing notes" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, std.mem.Arena } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, std.mem.Arena, std.os.Libc } {
         let note = "# A & B\n\n**Café**  \nnext\n\n---\n\n`<tag>`"
         std.sys.write_text("note.md", note)?
         assert run(["convert", "note.md", "-o", "book.epub"]) == 0

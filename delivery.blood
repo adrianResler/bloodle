@@ -1,0 +1,151 @@
+namespace bloodle
+
+// Only bare addresses: these values become both SMTP recipients and MIME headers.
+priv fn mailbox(address: str) -> bool {
+    let parts = address.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || !parts[1].contains(".") { return false }
+    if address.contains("..") || address.ends_with(".") || address.starts_with(".") { return false }
+    for i in 0..address.len() {
+        let b = address.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '@' && b != '.' && b != '-' && b != '_' && b != '+' { return false }
+    }
+    true
+}
+
+priv fn smtp_endpoint(url: str) -> bool {
+    if !url.starts_with("smtps://") && !url.starts_with("smtp://") { return false }
+    let start: u64 = if url.starts_with("smtps://") { 8 } else { 7 }
+    let port = false
+    if url.len() == start || !std.text.is_ascii_alnum(url.byte(start)) || url.ends_with(":") { return false }
+    for i in start..url.len() {
+        let b = url.byte(i)
+        if port {
+            if !std.text.is_ascii_digit(b) { return false }
+        } else if b == ':' { port = true }
+        else if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+// Pass the addresses and file as argv, never as AppleScript source.
+priv const MAIL_SCRIPT: str = """
+    on run argv
+        set {destination, requestedSender, attachmentPath} to argv
+        set epubFile to POSIX file attachmentPath as alias
+        tell application "Mail"
+            set available to false
+            with timeout of 30 seconds
+                repeat with acct in every account
+                    if enabled of acct then
+                        if requestedSender is "" or requestedSender is in (email addresses of acct) then set available to true
+                    end if
+                end repeat
+            end timeout
+            if not available then return "no-account"
+            set msg to make new outgoing message with properties {visible:false, subject:"Bloodle", content:linefeed}
+            try
+                tell msg
+                    if requestedSender is not "" then set sender to requestedSender
+                    make new to recipient at end of to recipients with properties {address:destination}
+                    tell content to make new attachment with properties {file name:epubFile} at after last paragraph
+                end tell
+                if send msg then return "accepted"
+            on error problem number codeNumber
+                try
+                    delete msg
+                end try
+                error problem number codeNumber
+            end try
+            delete msg
+            return "refused"
+        end tell
+    end run
+    """
+
+priv fn deliver(data: [u8], title: str, via: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.os.Libc } {
+    let to = std.sys.Env.var("BLOODLE_KINDLE") ?? ""
+    let sender = std.sys.Env.var("BLOODLE_FROM") ?? ""
+    if !mailbox(to) || (!to.ends_with("@kindle.com") && !to.ends_with("@free.kindle.com")) {
+        return error("set BLOODLE_KINDLE to your Send to Kindle email address")
+    }
+    if (via == "smtp" || !sender.is_empty()) && !mailbox(sender) { return error("set BLOODLE_FROM to an approved email address") }
+
+    // A web page controls its title. Keep curl form syntax and header characters out of filenames.
+    let name = ""
+    for i in 0..title.len() {
+        if name.len() >= 80 { break }
+        if std.text.is_ascii_alnum(title.byte(i)) {
+            name.push(title[i..i + 1])
+        } else if !name.is_empty() && !name.ends_with("-") { name.push("-") }
+    }
+    if name.is_empty() { name = "bloodle" }
+
+    if via == "mail" {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "bloodle") ?? return error("cannot create a private attachment directory")
+        defer { std.sys.Fs.remove_tree(dir) ?? std.sys.Stdio.eprintln("bloodle: could not remove $dir") }
+        let path = std.path.join(dir, "$name.epub")
+        std.sys.Fs.write_atomic(path, data) ?? return error("cannot write the Mail attachment")
+        let mail = std.sys.command("/usr/bin/osascript")
+        mail.args = ["-e", MAIL_SCRIPT, "--", to.clone(), sender.clone(), path.clone()]
+        let result = std.sys.Process.run_status(mail) ?? return error("could not start Apple Mail automation")
+        if result.stderr.contains("-1743") { return error("allow your terminal to control Mail in System Settings → Privacy & Security → Automation") }
+        if result.stderr.contains("-1712") { return error("Apple Mail timed out. Open Mail, finish account setup and check Outbox and Sent before retrying.") }
+        if result.stdout.trim() == "no-account" { return error("enable a sending account in Apple Mail and check BLOODLE_FROM") }
+        if result.status != .Code(0) || result.stdout.trim() != "accepted" {
+            return error("Apple Mail did not confirm submission. Check Mail's Outbox and Sent before retrying.")
+        }
+        std.sys.Stdio.eprintln("Apple Mail accepted the EPUB for $to. Amazon may still require verification.")
+        return 0
+    }
+
+    let server = std.sys.Env.var("BLOODLE_SMTP_URL") ?? ""
+    let user = std.sys.Env.var("BLOODLE_SMTP_USER") ?? sender.clone()
+    if !smtp_endpoint(server) { return error("set BLOODLE_SMTP_URL to smtps://host:465 or smtp://host:587") }
+    if user.is_empty() || user.contains(":") { return error("invalid BLOODLE_SMTP_USER") }
+    let password = std.sys.Env.var("BLOODLE_SMTP_PASSWORD") ?? ""
+    if password.is_empty() && std.os.target() is .MacOs {
+        let lookup = std.sys.command("/usr/bin/security")
+        lookup.args = ["find-generic-password", "-s", "bloodle:$server", "-a", user.clone(), "-w"]
+        let entry = std.sys.Process.run(lookup) ?? return error("could not read the Bloodle app password from macOS Keychain")
+        password = entry.stdout.trim()
+    }
+    if password.is_empty() { return error("set BLOODLE_SMTP_PASSWORD to an app password") }
+
+    // curl expands the credentials internally. Neither the password nor the EPUB goes in argv.
+    let cmd = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/curl" } else { "curl" })
+    let env = Vec.new<str>()
+    env.push("BLOODLE_AUTH=$user:$password")
+    if std.sys.Env.var("CURL_CA_BUNDLE") is .Some(ca) { env.push("CURL_CA_BUNDLE=$ca") }
+    cmd.env = .Some(move env)
+    cmd.args = ["-q", "--silent", "--show-error", "--globoff", "--proto", "=smtp,smtps", "--ssl-reqd",
+        "--connect-timeout", "15", "--max-time", "90", "--url", server.clone(),
+        "--variable", "%BLOODLE_AUTH", "--expand-user", "{{BLOODLE_AUTH}}",
+        "--mail-from", sender.clone(), "--mail-rcpt", to.clone(),
+        "--header", "From: $sender", "--header", "To: $to", "--header", "Subject: Bloodle",
+        "--form", "=@-;filename=$name.epub;type=application/epub+zip;encoder=base64"]
+    let child = std.sys.spawn_stdin(cmd) ?? return error("cannot start curl for SMTP delivery")
+    if (try child.write_all(data)).is_err() {
+        std.sys.PipeChild.abort(move child)
+        return error("could not pass the EPUB to curl")
+    }
+    let result = std.sys.PipeChild.close(move child) ?? return error("could not confirm SMTP submission")
+    if result.status != .Code(0) {
+        if result.status == .Code(67) { return error("SMTP login failed; check the username and app password") }
+        if result.status == .Code(60) { return error("SMTP certificate verification failed; check the server and trust settings") }
+        if result.status == .Code(64) { return error("SMTP server does not offer the required TLS connection") }
+        return error("SMTP submission failed (${result.status}); check curl 8.3+, TLS and your mail settings")
+    }
+    std.sys.Stdio.eprintln("SMTP server accepted the EPUB for $to. Amazon may still require verification.")
+    0
+}
+
+test "delivery only accepts single addresses and SMTP endpoints without embedded credentials" {
+    assert mailbox("reader+books@example.org")
+    assert !mailbox("reader@example.org\r\nBcc: other@example.org")
+    assert !mailbox("a,b@kindle.com")
+    assert smtp_endpoint("smtps://smtp.example.org:465")
+    assert smtp_endpoint("smtp://mail.example.org:587")
+    assert !smtp_endpoint("https://example.org")
+    assert !smtp_endpoint("smtp://user@mail.example.org")
+    assert !smtp_endpoint("smtp://mail.example.org:587/path")
+}
