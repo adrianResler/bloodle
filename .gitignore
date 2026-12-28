@@ -7,3 +7,8 @@
 *.o
 *.obj
 /bloodle
+*.epub
+.env
+.env.*
+!.env.example
+.DS_Store

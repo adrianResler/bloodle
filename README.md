@@ -1,23 +1,45 @@
 # Bloodle
 
-Turn a web article or Markdown note into an EPUB on your own machine. Bloodle is a command-line tool written in [Blood](https://blood-lang.org/). Markdown works offline. Web articles are fetched directly, with no conversion service or account.
-
-## Build
-
-Install Blood 0.0.26. URL conversion uses `curl` and a small C bridge to the system HTML parser, libxml2.
-
-- Apple Silicon macOS 15+: install Xcode Command Line Tools and run `export CPATH="$(xcrun --show-sdk-path)/usr/include/libxml2"` before building or testing.
-- Linux: install Clang 16+, curl and the libxml2 development headers (`libxml2-dev` on Debian).
-
-From this directory:
+**Send articles and Markdown notes to your Kindle from the terminal.** Bloodle makes an EPUB 3 on your computer and sends it through Apple Mail or SMTP. You can also keep the EPUB and read it in any compatible app.
 
 ```sh
-blood check
-blood test
-blood build -o bloodle
+./bloodle send 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/'
+./bloodle send notes.md
+./bloodle send book.epub
 ```
 
-## Convert an article
+Bloodle runs on macOS and Linux. It fetches articles directly from the source website. Markdown conversion works offline. You don't need a Bloodle account or a conversion service.
+
+[Build from source](#build-from-source) · [Set up Kindle delivery](#set-up-kindle-delivery) · [Convert without sending](#convert-without-sending) · [Contribute](CONTRIBUTING.md)
+
+## Build from source
+
+Bloodle is written in [Blood](https://blood-lang.org/) with a small C bridge to libxml2. Install Git and the prerequisites for your platform:
+
+- macOS 15+ on Apple Silicon: install Xcode Command Line Tools with `xcode-select --install`. In the terminal where you'll build or test, run `export CPATH="$(xcrun --show-sdk-path)/usr/include/libxml2"`.
+- Linux (x86-64 or arm64): install Clang 16+, curl and libxml2 development headers (`libxml2-dev` on Debian and Ubuntu). Check [Blood's system requirements](https://github.com/anomalyco/blood/tree/v0.0.26#get-started) for CPU and glibc versions.
+
+Install the [Blood toolchain](https://blood-lang.org/) if you don't have it. The project pins version 0.0.26.
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Build and try a local conversion. This creates `first.epub` from a short note without sending email.
+
+```sh
+git clone https://github.com/adrianResler/bloodle.git
+cd bloodle
+blood build -o bloodle
+printf '# First book\n\nHello from **Bloodle**.\n' | ./bloodle convert - -o first.epub
+```
+
+Open `first.epub` in Apple Books or your preferred EPUB reader. Run `./bloodle --help` for the command reference.
+
+## Convert without sending
+
+### Web articles
 
 ```sh
 ./bloodle convert 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/' -o article.epub
@@ -27,7 +49,7 @@ Use a public HTTP or HTTPS link to a UTF-8 HTML page. Bloodle looks for an artic
 
 Extraction is best effort. Bloodle doesn't run JavaScript, use browser logins or download images. Images become their alt text. Only share the resulting EPUB if the source URL, including any query parameters, is safe to share.
 
-## Convert a note
+### Markdown notes
 
 ```sh
 ./bloodle convert README.md -o guide.epub
@@ -38,7 +60,7 @@ Use `-` for standard input or output. Supply UTF-8 Markdown. Bloodle uses a lead
 
 This first version makes a single English-language chapter. It supports lists, tables, code blocks and web links. Use absolute links: other files are not bundled. Raw HTML appears as text. Notes containing images are rejected until embedding is supported.
 
-## Send directly to Kindle
+## Set up Kindle delivery
 
 `send` uses Apple Mail on macOS and SMTP on Linux. To skip email entirely, use `convert` and upload the result to [Send to Kindle](https://www.amazon.com/sendtokindle).
 
@@ -85,6 +107,22 @@ security add-generic-password -U -s "bloodle:$BLOODLE_SMTP_URL" -a "${BLOODLE_SM
 
 On Linux, supply `BLOODLE_SMTP_PASSWORD` through your password manager. This environment variable also overrides Keychain on macOS. Don't put your password in a shell profile.
 
-### After sending
+### If a book doesn't arrive
 
 An existing `.epub` is attached unchanged, so `--title` only applies to new conversions. Success means Apple Mail or your SMTP server accepted the message. Check your inbox for Amazon verification or rejection messages, then sync your Kindle.
+
+If nothing arrives, confirm that the actual sender matches the address you approved in Amazon, especially if you use multiple Mail accounts. Run `./bloodle init` to check the destination and sender. Press Enter at the test prompt to avoid sending another copy.
+
+## Privacy and sharing
+
+`send` shares the EPUB with your email provider and Amazon. An article EPUB includes the final URL after redirects, including its query string. Avoid links with private access tokens. Only send material you have permission to use.
+
+## Contributing and security
+
+Found an article that converts poorly? [Open an issue](https://github.com/adrianResler/bloodle/issues/new) with a public example and what went wrong. See [Contributing](CONTRIBUTING.md) for local checks and [Security](SECURITY.md) for private reports.
+
+## License
+
+Bloodle is available under the [MIT License](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for dependencies. The license covers the software, not the articles or books you convert.
+
+Bloodle is an independent project. Amazon does not sponsor or endorse it. Kindle is a trademark of Amazon.com, Inc. or its affiliates.
