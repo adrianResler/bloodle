@@ -62,11 +62,16 @@ priv const MAIL_SCRIPT: str = """
     end run
     """
 
-priv fn deliver(data: [u8], title: str, via: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.os.Libc } {
-    let to = std.sys.Env.var("BLOODLE_KINDLE") ?? ""
-    let sender = std.sys.Env.var("BLOODLE_FROM") ?? ""
-    if !mailbox(to) || (!to.ends_with("@kindle.com") && !to.ends_with("@free.kindle.com")) {
-        return error("set BLOODLE_KINDLE to your Send to Kindle email address")
+priv fn kindle_address(to: str) -> bool {
+    mailbox(to) && (to.ends_with("@kindle.com") || to.ends_with("@free.kindle.com"))
+}
+
+priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.os.Libc } {
+    let to = settings.kindle
+    let sender = settings.sender
+    let via = settings.via
+    if !kindle_address(to) {
+        return error("run bloodle init or set BLOODLE_KINDLE to your Send to Kindle email address")
     }
     if (via == "smtp" || !sender.is_empty()) && !mailbox(sender) { return error("set BLOODLE_FROM to an approved email address") }
 
@@ -98,8 +103,8 @@ priv fn deliver(data: [u8], title: str, via: str) -> u8 needs { std.sys.Env, std
         return 0
     }
 
-    let server = std.sys.Env.var("BLOODLE_SMTP_URL") ?? ""
-    let user = std.sys.Env.var("BLOODLE_SMTP_USER") ?? sender.clone()
+    let server = settings.server
+    let user = if settings.user.is_empty() { sender.clone() } else { settings.user.clone() }
     if !smtp_endpoint(server) { return error("set BLOODLE_SMTP_URL to smtps://host:465 or smtp://host:587") }
     if user.is_empty() || user.contains(":") { return error("invalid BLOODLE_SMTP_USER") }
     let password = std.sys.Env.var("BLOODLE_SMTP_PASSWORD") ?? ""

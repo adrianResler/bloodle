@@ -1,14 +1,15 @@
 namespace bloodle
 
 priv const USAGE: str = """
-    Usage: bloodle convert <URL|note.md|-> -o <book.epub|-> [--title TITLE]
+    Usage: bloodle init
+           bloodle convert <URL|note.md|-> -o <book.epub|-> [--title TITLE]
            bloodle send <URL|note.md|-> [--title TITLE] [--via mail|smtp]
            bloodle send <book.epub> [--via mail|smtp]
 
-    Set BLOODLE_KINDLE to your Kindle address. macOS uses Apple Mail by default.
-    Set BLOODLE_FROM to select a Mail sender, or leave it unset for Mail's default.
-    SMTP (default on Linux) requires BLOODLE_FROM, BLOODLE_SMTP_URL and
-    BLOODLE_SMTP_PASSWORD or macOS Keychain. BLOODLE_SMTP_USER defaults to BLOODLE_FROM.
+    Run bloodle init to set up delivery or change your settings.
+    Apple Mail is the default on macOS. Linux uses SMTP.
+    BLOODLE_KINDLE, BLOODLE_FROM, BLOODLE_SMTP_URL and BLOODLE_SMTP_USER
+    override saved settings. SMTP uses BLOODLE_SMTP_PASSWORD or macOS Keychain.
     """
 
 priv struct Document {
@@ -79,6 +80,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Html, std.mem.Arena, std.os.Libc } {
+    if args.len() == 1 && args[0] == "init" { return setup() }
     if args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.write_out("$USAGE\n") ?? return 1
         return 0
@@ -105,8 +107,14 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
         }
         i += 2
     }
-    if via.is_empty() { via = if std.os.target() is .MacOs { "mail" } else { "smtp" } }
-    if via == "mail" && !(std.os.target() is .MacOs) { return error("Apple Mail requires macOS; use --via smtp") }
+    let settings = Settings {}
+    if send {
+        settings = load_settings() ?? return error("cannot read Bloodle settings; check config.json")
+        apply_env(mut settings)
+        if !via.is_empty() { settings.via = via.clone() }
+        if settings.via == "mail" && !(std.os.target() is .MacOs) { return error("Apple Mail requires macOS; use --via smtp") }
+        if settings.via != "mail" && settings.via != "smtp" { return error("invalid delivery method; run bloodle init") }
+    }
     let input = args[1]
     if send && !web(input) && input.ends_with(".epub") {
         if title_override is .Some(_) { return error("cannot change the title of an existing EPUB") }
@@ -115,7 +123,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
         let mime = archive.bytes("mimetype", zip.Options.default()) ?? return error("missing EPUB mimetype")
         if (std.text.from_utf8(mime) ?? "") != "application/epub+zip" { return error("invalid EPUB mimetype") }
         let file = std.path.file_name(input) ?? return error("invalid EPUB path")
-        return deliver(bytes, file[0..file.len() - 5], via)
+        return deliver(bytes, file[0..file.len() - 5], settings)
     }
     let doc = if web(input) {
         let .Some(page) = download(input) else { return error("could not load a readable HTML article (requires curl)") }
@@ -142,7 +150,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
     if title_override is .Some(title) { doc.title = title.clone() }
     if doc.title.is_empty() { return error("empty title") }
     let data = book(doc) ?? return error("cannot create EPUB")
-    if send { return deliver(data, doc.title, via) }
+    if send { return deliver(data, doc.title, settings) }
     let output = args[3]
     if output == "-" {
         std.sys.Stdio.write_out(data) ?? return error("cannot write stdout")

@@ -42,15 +42,19 @@ This first version makes a single English-language chapter. It supports lists, t
 
 `send` uses Apple Mail on macOS and SMTP on Linux. To skip email entirely, use `convert` and upload the result to [Send to Kindle](https://www.amazon.com/sendtokindle).
 
-In Amazon's **Manage Your Content and Devices → Preferences → Personal Document Settings**, find your Send to Kindle address and add your sender address to the approved email list. Set your Kindle address in your shell, replacing the example below. Add the export to `~/.zshrc` to keep it across Terminal sessions on macOS.
+In Amazon's **Manage Your Content and Devices → Preferences → Personal Document Settings**, find your Send to Kindle address and add your sender address to the approved email list. Then run:
 
 ```sh
-export BLOODLE_KINDLE='your-device@kindle.com'
+./bloodle init
 ```
+
+Enter your Kindle address and follow the prompts. On a Mac with Mail already configured, press Enter to use Apple Mail and its default sender. Answer `y` to send a small welcome book, or press Enter to skip it. Setup saves your settings before the optional test, so a failed test won't erase them.
+
+Run `./bloodle init` again to edit your answers. Settings live in `~/.config/bloodle/config.json` (or `$XDG_CONFIG_HOME/bloodle/config.json`). Bloodle never saves passwords there. `--via` overrides your delivery choice for one command. `BLOODLE_KINDLE`, `BLOODLE_FROM`, `BLOODLE_SMTP_URL` and `BLOODLE_SMTP_USER` override saved values without changing the file.
 
 ### Apple Mail (macOS default)
 
-Open Mail and make sure you can send from your approved address. If you use Gmail, add your Google account in Mail first. Bloodle needs no app password or SMTP settings. It uses Mail's default sender unless you set `BLOODLE_FROM` to an enabled Mail address.
+Open Mail and make sure you can send from your approved address. If you use Gmail, add your Google account in Mail first. Bloodle needs no app password or SMTP settings. You can select a specific sender during setup.
 
 ```sh
 ./bloodle send 'https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/'
@@ -63,16 +67,17 @@ Each command sends one message without a compose preview. On first use, allow yo
 
 ### SMTP (Linux default, optional on macOS)
 
-Use `./bloodle send README.md --via smtp` to select SMTP explicitly, even on a Mac with Mail configured. This requires curl 8.3+ with SMTP support and a provider that accepts password-based SMTP over TLS. On macOS Bloodle uses `/usr/bin/curl`. Set your approved sender and provider endpoint in addition to `BLOODLE_KINDLE`:
+Use `./bloodle send README.md --via smtp` to select SMTP explicitly. This requires curl 8.3+ with SMTP support and a provider that accepts password-based SMTP over TLS. On macOS Bloodle uses `/usr/bin/curl`. Choose `smtp` during setup, or configure delivery entirely through the environment:
 
 ```sh
+export BLOODLE_KINDLE='your-device@kindle.com'
 export BLOODLE_FROM='you@gmail.com'
 export BLOODLE_SMTP_URL='smtps://smtp.gmail.com:465'
 ```
 
 Use `smtps://host:465` for implicit TLS or `smtp://host:587` for required STARTTLS. Set `BLOODLE_SMTP_USER` if your login differs from `BLOODLE_FROM`.
 
-On macOS, run this once and enter the app password at the prompt. Keep `-w` last so the password stays out of command history. Repeat if the server or login changes.
+On macOS, interactive setup can store your app password in Keychain. If you use the environment variables above instead, run this once and enter the app password at the prompt. Keep `-w` last so the password stays out of command history. Repeat if the server or login changes.
 
 ```sh
 security add-generic-password -U -s "bloodle:$BLOODLE_SMTP_URL" -a "${BLOODLE_SMTP_USER:-$BLOODLE_FROM}" -w

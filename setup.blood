@@ -1,0 +1,171 @@
+namespace bloodle
+
+// Passwords never enter the settings model.
+@derive(std.Json)
+priv struct Settings {
+    kindle: str = ""
+    via: str = ""
+    sender: str = ""
+    server: str = ""
+    user: str = ""
+}
+
+priv fn config_path() -> Option<str> needs { std.sys.Env } {
+    let dir = std.sys.config_dir()?
+    .Some(std.path.join(dir, "bloodle/config.json"))
+}
+
+priv fn load_settings() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
+    let defaults = Settings { via: if std.os.target() is .MacOs { "mail" } else { "smtp" } }
+    let path = config_path() ?? return .Some(defaults)
+    if !(std.sys.Fs.exists(path) ?? return .None) { return .Some(defaults) }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    .Some(std.json.decode<Settings>(text) ?? return .None)
+}
+
+priv fn apply_env(mut config: Settings) needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODLE_KINDLE") is .Some(value) { config.kindle = value.clone() }
+    if std.sys.Env.var("BLOODLE_FROM") is .Some(value) { config.sender = value.clone() }
+    if std.sys.Env.var("BLOODLE_SMTP_URL") is .Some(value) { config.server = value.clone() }
+    if std.sys.Env.var("BLOODLE_SMTP_USER") is .Some(value) { config.user = value.clone() }
+}
+
+priv fn ask(label: str, fallback: str) -> Option<str> needs { std.sys.Stdio } {
+    let hint = if fallback.is_empty() { "" } else { " [$fallback]" }
+    std.sys.Stdio.write_err_bytes("$label$hint: ") ?? return .None
+    let line = std.bytes.Bytes.new()
+    while line.len() < 1024 {
+        if (std.sys.Stdio.read_in_max(mut line, 1) ?? 0) == 0 { return .None }
+        if line.view_of()[line.len() - 1] == '\n' {
+            let answer = (line.to_str() ?? return .None).trim()
+            return .Some(if answer.is_empty() { fallback.clone() } else { answer })
+        }
+    }
+    .None
+}
+
+priv fn confirm(question: str) -> bool needs { std.sys.Stdio } {
+    let answer = ask("$question (y/N)", "") ?? ""
+    answer == "y" || answer == "Y" || answer == "yes"
+}
+
+priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } {
+    let path = config_path() ?? return error("set HOME or XDG_CONFIG_HOME before setup")
+    let config = load_settings() ?? return error("cannot read $path; repair or move it before setup")
+    std.sys.Stdio.eprintln("Bloodle setup\nFind your Kindle address in Amazon → Preferences → Personal Document Settings.\nPress Enter to keep a default, or Ctrl-C to cancel.")
+    loop {
+        let address = ask("Send to Kindle address", config.kindle) ?? return error("setup cancelled")
+        if kindle_address(address) {
+            config.kindle = address
+            break
+        }
+        std.sys.Stdio.eprintln("Enter an address ending in @kindle.com or @free.kindle.com.")
+    }
+    if std.os.target() is .MacOs {
+        loop {
+            let method = ask("Delivery: mail (Apple Mail) or smtp", config.via) ?? return error("setup cancelled")
+            if method == "mail" || method == "smtp" {
+                config.via = method
+                break
+            }
+            std.sys.Stdio.eprintln("Type mail or smtp.")
+        }
+    } else {
+        config.via = "smtp"
+        std.sys.Stdio.eprintln("Delivery: SMTP over TLS")
+    }
+    let mail = config.via == "mail"
+    let label = if !mail { "Sender email" } else if config.sender.is_empty() {
+        "Apple Mail sender (Enter for Mail's default)"
+    } else { "Apple Mail sender (- to use Mail's default)" }
+    loop {
+        let sender = ask(label, config.sender) ?? return error("setup cancelled")
+        if mail && (sender.is_empty() || sender == "-") {
+            config.sender = ""
+            break
+        }
+        if mailbox(sender) {
+            config.sender = sender
+            break
+        }
+        std.sys.Stdio.eprintln("Enter a single email address without a display name.")
+    }
+    if !mail {
+        if config.server.is_empty() && config.sender.ends_with("@gmail.com") { config.server = "smtps://smtp.gmail.com:465" }
+        loop {
+            let server = ask("SMTP URL (smtps://host:465 or smtp://host:587)", config.server) ?? return error("setup cancelled")
+            if smtp_endpoint(server) {
+                config.server = server
+                break
+            }
+            std.sys.Stdio.eprintln("Use an SMTP URL without a username, password or path.")
+        }
+        let login = if config.user.is_empty() { config.sender.clone() } else { config.user.clone() }
+        let user = loop {
+            let value = ask("SMTP username", login) ?? return error("setup cancelled")
+            if !value.contains(":") { break value }
+            std.sys.Stdio.eprintln("Enter only the username, without a password.")
+        }
+        config.user = if user == config.sender { "" } else { user.clone() }
+        if (std.sys.Env.var("BLOODLE_SMTP_PASSWORD") ?? "").is_empty() {
+            if std.os.target() is .MacOs {
+                if std.sys.Stdio.is_tty(0) && confirm("Add or update the app password in macOS Keychain?") {
+                    let argv = Vec.new<std.bytes.Bytes>()
+                    for arg in ["/usr/bin/security", "add-generic-password", "-U", "-s", "bloodle:${config.server}", "-a", user.clone(), "-w"] {
+                        let bytes = std.bytes.Bytes.new()
+                        bytes.push_str(arg)
+                        argv.push(move bytes)
+                    }
+                    let cmd = std.sys.RawCommand.new(move argv)
+                    let streams = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+                    let status = std.sys.run_raw_inherit(cmd, streams) ?? return error("cannot run macOS Keychain setup")
+                    if status != .Code(0) { return error("Keychain setup failed; settings unchanged") }
+                }
+            } else {
+                std.sys.Stdio.eprintln("Set BLOODLE_SMTP_PASSWORD through your password manager before sending.")
+            }
+        }
+    }
+    let dir = std.path.parent(path) ?? return error("invalid configuration directory")
+    std.sys.Fs.make_dir_all(dir) ?? return error("cannot create $dir")
+    let saved = std.json.encode(config)
+    let file = std.sys.AtomicFile.create(path, 0o600) ?? return error("cannot create settings in $dir")
+    if (try file.write_all(saved)).is_err() {
+        std.sys.AtomicFile.abort(move file)
+        return error("cannot write $path")
+    }
+    std.sys.AtomicFile.commit(move file) ?? return error("cannot save $path")
+    std.sys.Stdio.eprintln("Saved $path")
+    apply_env(mut config)
+    if std.json.encode(config) != saved { std.sys.Stdio.eprintln("BLOODLE environment variables override your saved settings for delivery.") }
+    let from = if config.sender.is_empty() { "Apple Mail's default sender" } else { config.sender.clone() }
+    std.sys.Stdio.eprintln("Approve $from in Amazon's Personal Document Settings before sending.")
+    if !mail && !(std.os.target() is .MacOs) && (std.sys.Env.var("BLOODLE_SMTP_PASSWORD") ?? "").is_empty() { return 0 }
+    if confirm("Send a test book to ${config.kindle} via ${config.via}?") {
+        let doc = Document { title: "Welcome to Bloodle", body: "<h1>Welcome to Bloodle</h1><p>Your Kindle is ready for articles and notes.</p>" }
+        let data = book(doc) ?? return error("cannot create test book")
+        return deliver(data, doc.title, config)
+    }
+    std.sys.Stdio.eprintln("No email sent. Try: bloodle send notes.md")
+    0
+}
+
+test "init saves only delivery settings and preserves them on cancellation" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, std.os.Libc } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/settings")
+        std.sys.Env.Test.set("BLOODLE_SMTP_PASSWORD", "test-only")
+        let method = if std.os.target() is .MacOs { "smtp\n" } else { "" }
+        std.sys.Stdio.Capture.feed_text("wrong\nreader@kindle.com\n${method}me@gmail.com\n\n\n\n")
+        assert setup() == 0
+        let path = "/settings/bloodle/config.json"
+        let saved = std.sys.Fs.read_text(path)?
+        assert !saved.contains("test-only")
+        let config = load_settings() ?? fail NotFound {}
+        assert config.kindle == "reader@kindle.com"
+        assert config.server == "smtps://smtp.gmail.com:465"
+        assert config.via == "smtp"
+        std.sys.Stdio.Capture.feed_text("other@kindle.com\n")
+        assert setup() != 0
+        assert std.sys.Fs.read_text(path)? == saved
+    }
+}
