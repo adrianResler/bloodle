@@ -4,4 +4,9 @@ Package {
     entry: "bloodle.main"
     deps: [Dep { name: "md", source: .Blood }, Dep { name: "zip", source: .Blood }]
     toolchain: "0.0.26"
+    ffi: Ffi {
+        symbols: ["bloodle_*"]
+        common: Link { c_sources: ["html.c"], libs: ["xml2"] }
+        linux: Link { c_flags: ["-I/usr/include/libxml2"] }
+    }
 }

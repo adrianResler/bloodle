@@ -1,13 +1,20 @@
 namespace bloodle
 
-priv const USAGE: str = "Usage: bloodle convert <note.md|-> -o <book.epub|-> [--title TITLE]\n"
+priv const USAGE: str = "Usage: bloodle convert <URL|note.md|-> -o <book.epub|-> [--title TITLE]\n"
 
-priv fn escape(text: str) -> str {
-    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+priv struct Document {
+    title: str
+    body: str
+    metadata: str = ""
+    sections: Vec<str> = []
 }
 
-priv fn book(body: str, name: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Random } fails { zip.Error, std.os.Errno } {
-    let title = escape(name)
+priv fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn book(doc: Document) -> Vec<u8> needs { std.sys.Clock, std.sys.Random } fails { zip.Error, std.os.Errno } {
+    let title = escape(doc.title)
     let id = std.Uuid.v4()?
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let modified = now[0..19]
@@ -24,6 +31,7 @@ priv fn book(body: str, name: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Ran
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="uid">urn:uuid:$id</dc:identifier>
             <dc:title>$title</dc:title><dc:language>en</dc:language>
+            ${doc.metadata}
             <meta property="dcterms:modified">${modified}Z</meta>
           </metadata>
           <manifest>
@@ -33,16 +41,20 @@ priv fn book(body: str, name: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Ran
           <spine><itemref idref="note"/></spine>
         </package>
         """, .Deflated)?
+    let items = "<li><a href=\"note.xhtml\">$title</a></li>"
+    for i in 0..doc.sections.len() {
+        items.push("<li><a href=\"note.xhtml#section-$i\">${escape(doc.sections[i])}</a></li>")
+    }
     archive.put("nav.xhtml", """
         <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
           <head><title>Contents</title></head>
-          <body><nav epub:type="toc"><ol><li><a href="note.xhtml">$title</a></li></ol></nav></body>
+          <body><nav epub:type="toc"><ol>$items</ol></nav></body>
         </html>
         """, .Deflated)?
     archive.put("note.xhtml", """
         <html xmlns="http://www.w3.org/1999/xhtml">
           <head><title>$title</title><style>pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style></head>
-          <body>$body</body>
+          <body>${doc.body}</body>
         </html>
         """, .Deflated)?
     archive.to_bytes()
@@ -53,11 +65,11 @@ priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    run(std.os.args())
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    provide { Html, std.mem.Arena } { run(std.os.args()) }
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Html, std.mem.Arena } {
     if args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.write_out(USAGE) ?? return 1
         return 0
@@ -68,24 +80,31 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clo
     }
     let input = args[1]
     let output = args[3]
-    let source = if input == "-" {
-        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? return error("cannot read stdin")
-        bytes.to_str() ?? return error("expected UTF-8 on stdin")
+    let doc = if web(input) {
+        let .Some(page) = download(input) else { return error("could not load a readable HTML article (requires curl)") }
+        page
     } else {
-        std.sys.Fs.read_text(input) ?? return error("cannot read $input as UTF-8")
+        let source = if input == "-" {
+            let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? return error("cannot read stdin")
+            bytes.to_str() ?? return error("expected UTF-8 on stdin")
+        } else {
+            std.sys.Fs.read_text(input) ?? return error("cannot read $input as UTF-8")
+        }
+        let text = source.trim()
+        if text.is_empty() { return error("empty note") }
+        let title = if text.starts_with("# ") {
+            let end = text.find("\n") ?? text.len()
+            text[2..end].trim()
+        } else { "Untitled" }
+        // Raw HTML is escaped by md. Convert its HTML5 void tags to EPUB XHTML.
+        let body = md.to_html(source).replace("<br>", "<br />").replace("<hr>", "<hr />")
+            .replace("<input type=\"checkbox\" disabled checked>", "☑").replace("<input type=\"checkbox\" disabled>", "☐")
+        if body.contains("<img ") { return error("image embedding is not supported yet") }
+        Document { title, body }
     }
-    let text = source.trim()
-    if text.is_empty() { return error("empty note") }
-    let title = if args.len() == 6 { args[5].trim() } else if text.starts_with("# ") {
-        let end = text.find("\n") ?? text.len()
-        text[2..end].trim()
-    } else { "Untitled" }
-    if title.is_empty() { return error("empty title") }
-    // Raw HTML is escaped by md. Convert its HTML5 void tags to EPUB XHTML.
-    let body = md.to_html(source).replace("<br>", "<br />").replace("<hr>", "<hr />")
-        .replace("<input type=\"checkbox\" disabled checked>", "☑").replace("<input type=\"checkbox\" disabled>", "☐")
-    if body.contains("<img ") { return error("image embedding is not supported yet") }
-    let data = book(body, title) ?? return error("cannot create EPUB")
+    if args.len() == 6 { doc.title = args[5].trim() }
+    if doc.title.is_empty() { return error("empty title") }
+    let data = book(doc) ?? return error("cannot create EPUB")
     if output == "-" {
         std.sys.Stdio.write_out(data) ?? return error("cannot write stdout")
     } else {
@@ -96,7 +115,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clo
 }
 
 test "convert preserves Markdown, escapes metadata and protects existing notes" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Process.Test, Html, std.mem.Arena } {
         let note = "# A & B\n\n**Café**  \nnext\n\n---\n\n`<tag>`"
         std.sys.write_text("note.md", note)?
         assert run(["convert", "note.md", "-o", "book.epub"]) == 0

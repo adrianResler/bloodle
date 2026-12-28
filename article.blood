@@ -1,0 +1,130 @@
+namespace bloodle
+
+@repr(transparent)
+@derive(Copy)
+priv struct Node { priv raw: u64 }
+
+priv extern service Html {
+    fn open(src: [u8]) -> Option<Node> = "bloodle_open"
+    fn close(node: Node) = "bloodle_close"
+    fn child(node: Node) -> Option<Node> = "bloodle_child"
+    fn next(node: Node) -> Option<Node> = "bloodle_next"
+    fn find(node: Node, path: std.ffi.CStr) -> Option<Node> = "bloodle_find"
+    fn tag(node: Node) -> std.ffi.CStr = "bloodle_tag"
+    fn text(node: Node) -> Option<std.ffi.CStr> = "bloodle_text"
+    fn classes(node: Node) -> Option<std.ffi.CStr> = "bloodle_classes"
+    fn link(node: Node, base: std.ffi.CStr) -> Option<std.ffi.CStr> = "bloodle_link"
+    fn release(text: std.ffi.CStr) = "bloodle_free"
+}
+
+priv fn owned(value: Option<std.ffi.CStr>) -> str needs { Html } {
+    let .Some(s) = value else { return "" }
+    defer Html.release(s)
+    s.to_str() ?? ""
+}
+
+priv fn field(root: Node, path: std.ffi.CStr) -> str needs { Html } {
+    let .Some(node) = Html.find(root, path) else { return "" }
+    owned(Html.text(node)).trim()
+}
+
+priv fn web(url: str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+// Rebuild only reading markup; never copy scripts, styles or arbitrary attributes.
+priv fn render(node: Node, base: std.ffi.CStr, mut out: str, mut sections: Vec<str>) needs { Html } {
+    let tag = Html.tag(node).to_str() ?? return
+    if tag == "#text" { return out.push(escape(owned(Html.text(node)))) }
+    if " #ignore script style template noscript nav footer aside form button iframe svg ".contains(" $tag ") { return }
+    for token in owned(Html.classes(node)).split(" ") {
+        if " tags share social-share navigation sidebar comments related-posts markdown-links ".contains(" $token ") { return }
+    }
+    if tag == "br" || tag == "hr" { return out.push("<$tag />") }
+    if tag == "img" { return out.push(escape(field(node, c"@alt"))) }
+    let keep = " p h1 h2 h3 h4 h5 h6 ul ol li em strong i b pre code blockquote sub sup table tr td th div ".contains(" $tag ")
+    let href = if tag == "a" { owned(Html.link(node, base)) } else { "" }
+    let heading = if tag == "h2" { owned(Html.text(node)).trim() } else { "" }
+    if !heading.is_empty() {
+        out.push("<h2 id=\"section-${sections.len()}\">")
+        sections.push(move heading)
+    } else if keep { out.push("<$tag>") }
+    if web(href) { out.push("<a href=\"${escape(href)}\">") }
+    let child = Html.child(node)
+    while child is .Some(n) {
+        render(n, base, mut out, mut sections)
+        child = Html.next(n)
+    }
+    if web(href) { out.push("</a>") }
+    if keep { out.push("</$tag>") }
+}
+
+priv fn article(src: str, url: str) -> Option<Document> needs { Html, std.mem.Arena } {
+    let .Some(root) = Html.open(src) else { return .None }
+    defer Html.close(root)
+    let content = Html.find(root, c"//article[.//p]")
+    if content is .None { content = Html.find(root, c"//main[.//p]") }
+    if content is .None { content = Html.find(root, c"//h1/ancestor::*[.//p][1]") }
+    if content is .None { content = Html.find(root, c"//body[.//p]") }
+    let .Some(node) = content else { return .None }
+    let title = field(node, c".//h1")
+    if title.is_empty() { title = field(root, c"//meta[@property='og:title']/@content") }
+    if title.is_empty() { title = field(root, c"//title") }
+    if title.is_empty() { title = url.clone() }
+    let author = field(root, c"//meta[@name='author' or @property='article:author']/@content")
+    let date = field(root, c"//meta[@property='article:published_time']/@content")
+    let base = std.ffi.CStr.from_str(url) ?? return .None
+    let body = ""
+    let sections: Vec<str> = []
+    render(node, base, mut body, mut sections)
+    if !body.contains("<p>") { return .None }
+    let source = escape(url)
+    body.push("<hr /><p><a href=\"$source\">Original article</a></p>")
+    let metadata = "<dc:source>$source</dc:source>"
+    if !author.is_empty() { metadata.push("<dc:creator>${escape(author)}</dc:creator>") }
+    if !date.is_empty() { metadata.push("<dc:date>${escape(date)}</dc:date>") }
+    .Some(Document { title, body, metadata, sections })
+}
+
+priv fn download(url: str) -> Option<Document> needs { Html, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "--globoff", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "5",
+        "--proto", "=http,https", "--max-time", "30", "--max-filesize", "8388608",
+        "--write-out", "\n%{content_type}\n%{url_effective}", "--", url.clone()]
+    let response = std.sys.Process.run_status(cmd) ?? return .None
+    if response.status != .Code(0) {
+        std.sys.Stdio.eprintln(response.stderr.trim())
+        return .None
+    }
+    let data = response.stdout
+    let end = data.rfind("\n") ?? return .None
+    let split = data[0..end].rfind("\n") ?? return .None
+    let mime = data[split + 1..end]
+    if !mime.starts_with("text/html") && !mime.starts_with("application/xhtml+xml") { return .None }
+    article(data[0..split].clone(), data[end + 1..data.len()].clone())
+}
+
+test "article EPUB keeps readable text, metadata and resolved web links only" {
+    provide { Html, std.mem.Arena, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let html = """
+            <meta name="author" content="A &amp; B"><title>Site</title>
+            <main><p>Promo</p><article><h1>Tea &amp; Coffee</h1><nav>Menu</nav>
+            <h2>Part <em>one</em></h2><p onclick="bad()">Café <a href="../a?x=1&amp;y=2">link</a></p>
+            <p hidden>Hidden</p><script>bad()</script><p class="small tags">Tag list</p>
+            <p><a href="javascript:bad()">Label</a><img src="broken" alt="Map"></p></article></main>
+            """
+        let .Some(doc) = article(html, "https://example.org/posts/one/") else { fail NotFound {} }
+        let archive = zip.Archive.from_bytes(book(doc)?)?
+        let opts = zip.Options.default()
+        let page = std.text.from_utf8(archive.bytes("note.xhtml", opts)?)?
+        assert page.contains("Café <a href=\"https://example.org/posts/a?x=1&amp;y=2\">link</a>")
+        assert page.contains("<p>LabelMap</p>")
+        for unwanted in ["Hidden", "Promo", "Menu", "Tag list", "bad()", "broken"] { assert !page.contains(unwanted) }
+        let meta = std.text.from_utf8(archive.bytes("book.opf", opts)?)?
+        assert meta.contains("<dc:title>Tea &amp; Coffee</dc:title>")
+        assert meta.contains("<dc:creator>A &amp; B</dc:creator>")
+        let nav = std.text.from_utf8(archive.bytes("nav.xhtml", opts)?)?
+        assert nav.contains("note.xhtml#section-0\">Part one</a>")
+        assert page.contains("<h2 id=\"section-0\">")
+    }
+}
