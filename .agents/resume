@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Amp resets shell profiles on activation. Keep the tools on the orb's existing PATH.
+mkdir -p "$HOME/.local/bin"
+for tool in "$HOME/.blood/bin/blood" /usr/lib/llvm-19/bin/clang; do
+    link="$HOME/.local/bin/${tool##*/}"
+    if [[ ! -e $link ]]; then
+        ln -s "$tool" "$link"
+    fi
+done

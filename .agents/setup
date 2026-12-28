@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo 'Checking native build dependencies'
+missing=()
+for package in clang-19 curl libxml2-dev libpango1.0-dev libcairo2-dev fonts-dejavu-core; do
+    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) != installed ]]; then
+        missing+=("$package")
+    fi
+done
+if ((${#missing[@]})); then
+    time sudo apt-get update -qq
+    time sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+fi
+
+version=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' package.blood)
+echo "Checking Blood ${version:?Missing toolchain pin in package.blood}"
+if [[ $(readlink -f "$HOME/.blood/default") != "$HOME/.blood/toolchains/v$version" || ! -x $HOME/.blood/bin/blood ]]; then
+    time curl --compressed -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$version"
+fi
+
+echo 'Fetching locked Blood dependencies'
+time "$HOME/.blood/bin/blood" pkg fetch
