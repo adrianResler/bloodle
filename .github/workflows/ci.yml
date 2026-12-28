@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libxml2-dev libpango1.0-dev libcairo2-dev fonts-dejavu-core
+
+      - name: Locate macOS libxml2 headers
+        if: runner.os == 'macOS'
+        run: echo "CPATH=$(xcrun --show-sdk-path)/usr/include/libxml2" >> "$GITHUB_ENV"
+
+      - name: Install pinned Blood toolchain
+        shell: bash
+        run: |
+          version=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' package.blood)
+          curl --compressed -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${version:?Missing toolchain pin}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch locked dependencies
+        run: |
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood build -o bloodle
+
+      - name: Convert Markdown to EPUB offline
+        shell: bash
+        run: |
+          printf '# Test note\n\nA **short** paragraph.\n' | ./bloodle convert - -o test-note.epub
+          unzip -t test-note.epub
+          test "$(unzip -p test-note.epub mimetype)" = application/epub+zip
+          unzip -p test-note.epub book.opf | grep -F '<dc:title>Test note</dc:title>'
+          unzip -p test-note.epub note.xhtml | grep -F '<strong>short</strong>'
