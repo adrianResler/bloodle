@@ -1,0 +1,102 @@
+namespace desktop
+
+priv struct State {
+    engine: str
+    source: str = ""
+    title: str = ""
+    saved: str = ""
+    error: str = ""
+}
+
+priv enum Msg { Choose, Title(str), Save, Reveal }
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let peach = ui.Color.from_rgb(0xffb482, 1.0)
+    let heading = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD) })
+    let primary = v.style(ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), pad: ui.Insets.xy(12.0, 12.0),
+        bg: .Some(peach), hover_bg: .Some(ui.Color.from_rgb(0xffcba5, 1.0)),
+        pressed_bg: .Some(ui.Color.from_rgb(0xef9667, 1.0)),
+        color: .Some(ui.Color.from_rgb(0x321624, 1.0)), radius: 10.0
+    })
+    v.col("book", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0, pad: ui.Insets.all(28.0) }) { mut v =>
+        if s.source.is_empty() {
+            v.system_symbol("book-icon", "book.pages.fill", 58.0, 46.0, 1, .Color { color: peach })
+            v.text("heading", "Bloodle", heading)
+            v.label("Turn a Markdown note into an EPUB with a sunset cover.")
+            v.button_box("choose", "Choose Markdown…", .Fill, .Fixed(42.0), primary, .Choose)
+        } else {
+            v.text("heading", "Make an EPUB", heading)
+            v.row("file", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.button("choose", "Change…", .Choose)
+                v.text_box("name", std.path.file_name(s.source) ?? s.source.clone(), .Fill, .Hug, ui.StyleId.none())
+            }
+            v.field("title", "Book title (optional)", s.title, ui.FieldSpec {}) { move t => .Title(move t) }
+            if s.saved.is_empty() {
+                v.button_box("save", "Save EPUB…", .Fill, .Fixed(42.0), primary, .Save)
+            } else {
+                v.button_box("reveal", "Saved · Show in Finder", .Fill, .Fixed(42.0), primary, .Reveal)
+            }
+        }
+        if !s.error.is_empty() { v.label(s.error) }
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg) needs { ui.desktop.Host, std.sys.Process } {
+    s.error = ""
+    match move msg {
+        .Choose => {
+            let files = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["md", "markdown"] }) ?? { s.error = "Could not open the file picker."; return }
+            let .Some(paths) = files else { return }
+            if paths.is_empty() { return }
+            s.source = paths[0].clone()
+            s.title = ""
+            s.saved = ""
+        },
+        .Title(title) => {
+            s.title = move title
+            s.saved = ""
+        },
+        .Reveal => { ui.desktop.reveal_file(s.saved) ?? { s.error = "Could not reveal the book in Finder." } },
+        .Save => {
+            let name = std.path.file_name(s.source) ?? "Book"
+            let end = name.rfind(".") ?? name.len()
+            let path = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                default_name: .Some("${name[0..end]}.epub"), allowed_extensions: ["epub"]
+            }) ?? { s.error = "Could not open the save dialog."; return }
+            let .Some(output) = path else { return }
+            let cmd = std.sys.command(s.engine)
+            cmd.args = ["convert", s.source.clone(), "-o", output.clone()]
+            if !s.title.trim().is_empty() {
+                cmd.args.push("--title")
+                cmd.args.push(s.title.trim())
+            }
+            let result = std.sys.Process.run_status(cmd) ?? { s.error = "Could not start Bloodle."; return }
+            if result.status == .Code(0) { s.saved = output.clone() }
+            else if result.stderr.contains("refusing to overwrite") { s.error = "Choose a new filename. That file already exists." }
+            else if result.stderr.contains("image embedding") { s.error = "Notes with images aren’t supported yet." }
+            else { s.error = "Check that the note contains UTF-8 text and try again." }
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process } {
+    let .Some(exe) = std.os.argv0_bytes() else { return 1 }
+    let dir = std.path.parent(exe.to_str() ?? return 1) ?? return 1
+    let state = State { engine: std.path.join(dir, "bloodle-cli") }
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        ui.app.run("Bloodle", 460.0, 300.0, move state, draw, |mut s, move msg, mut _cmds| update(mut s, move msg))
+    }
+}
+
+test "cancelling keeps the book, choosing another clears the previous title and output" {
+    provide { ui.desktop.Host.Memory, std.sys.Process.Test } {
+        let s = State { engine: "bloodle-cli", source: "/one.md", title: "One", saved: "/one.epub" }
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.None)
+        update(mut s, .Choose)
+        assert s.source == "/one.md" && s.title == "One" && s.saved == "/one.epub"
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/two.md"]))
+        update(mut s, .Choose)
+        assert s.source == "/two.md" && s.title.is_empty() && s.saved.is_empty()
+    }
+}

@@ -41,6 +41,17 @@ printf '# First book\n\nHello from **Bloodle**.\n' | ./bloodle convert - -o firs
 
 Open `first.epub` in Apple Books or your preferred EPUB reader. Run `./bloodle --help` for the command reference.
 
+### Try the macOS app
+
+On Apple Silicon with macOS 15 or later, build the experimental [Blood UI](desktop/) app from the repository root with the same toolchain:
+
+```sh
+bash desktop/build.sh
+open .blood/Bloodle.app
+```
+
+Choose a Markdown file, optionally enter a book title, then save to a new EPUB file. The app bundles the CLI and works offline. Use the CLI for web articles and Kindle delivery. This build is signed locally for development and isn’t notarized.
+
 ## Convert without sending
 
 ### Web articles
