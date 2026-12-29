@@ -1,102 +1,182 @@
 namespace desktop
 
+@derive(Copy, Eq)
+priv enum Page { Book, Settings, Review }
+
 priv struct State {
     engine: str
+    page: Page = .Book
     source: str = ""
+    file: bool = false
+    note: str = ""
     title: str = ""
     saved: str = ""
-    error: str = ""
+    status: str = ""
+    busy: bool = false
+    testing: bool = false
+    delivery: prefs.Settings = prefs.Settings {}
+    draft: prefs.Settings = prefs.Settings {}
+    broken: bool = false
+    overridden: bool = false
 }
 
-priv enum Msg { Choose, Title(str), Save, Reveal }
+priv enum Msg {
+    Choose, Paste, Clear, Url(str), Title(str), Save, Reveal, Poll,
+    Settings, Back, Kindle(str), Sender(str), Server(str), Login(str), Via(str),
+    Store, Password, Review, TestBook, Send
+}
 
-priv fn draw(s: State, mut v: ui.View<Msg>) {
-    let peach = ui.Color.from_rgb(0xffb482, 1.0)
-    let heading = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD) })
-    let primary = v.style(ui.Style {
-        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), pad: ui.Insets.xy(12.0, 12.0),
-        bg: .Some(peach), hover_bg: .Some(ui.Color.from_rgb(0xffcba5, 1.0)),
-        pressed_bg: .Some(ui.Color.from_rgb(0xef9667, 1.0)),
-        color: .Some(ui.Color.from_rgb(0x321624, 1.0)), radius: 10.0
-    })
-    v.col("book", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0, pad: ui.Insets.all(28.0) }) { mut v =>
-        if s.source.is_empty() {
-            v.system_symbol("book-icon", "book.pages.fill", 58.0, 46.0, 1, .Color { color: peach })
-            v.text("heading", "Bloodle", heading)
-            v.label("Turn a Markdown note into an EPUB with a sunset cover.")
-            v.button_box("choose", "Choose Markdown…", .Fill, .Fixed(42.0), primary, .Choose)
-        } else {
-            v.text("heading", "Make an EPUB", heading)
-            v.row("file", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.button("choose", "Change…", .Choose)
-                v.text_box("name", std.path.file_name(s.source) ?? s.source.clone(), .Fill, .Hug, ui.StyleId.none())
-            }
-            v.field("title", "Book title (optional)", s.title, ui.FieldSpec {}) { move t => .Title(move t) }
-            if s.saved.is_empty() {
-                v.button_box("save", "Save EPUB…", .Fill, .Fixed(42.0), primary, .Save)
-            } else {
-                v.button_box("reveal", "Saved · Show in Finder", .Fill, .Fixed(42.0), primary, .Reveal)
-            }
-        }
-        if !s.error.is_empty() { v.label(s.error) }
+priv fn reload(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(config) = prefs.load() else {
+        s.broken = true
+        s.delivery = prefs.Settings {}
+        s.status = "Cannot read config.json. Repair it before editing settings."
+        return
     }
+    s.broken = false
+    s.draft = config.clone()
+    s.delivery = config.clone()
+    prefs.apply_env(mut s.delivery)
+    s.overridden = std.json.encode(s.delivery) != std.json.encode(config)
 }
 
-priv fn update(mut s: State, move msg: Msg) needs { ui.desktop.Host, std.sys.Process } {
-    s.error = ""
+priv fn problem(c: prefs.Settings) -> str {
+    if !prefs.kindle_address(c.kindle) { return "Enter an @kindle.com or @free.kindle.com address." }
+    if (c.via == "smtp" || !c.sender.is_empty()) && !prefs.mailbox(c.sender) { return "Enter your approved sender email address." }
+    if c.via == "smtp" {
+        if !prefs.smtp_endpoint(c.server) { return "Use smtps://host:465 or smtp://host:587 without credentials." }
+        if c.user.contains(":") { return "Enter a username without a password." }
+    } else if c.via != "mail" { return "Choose Apple Mail or SMTP." }
+    ""
+}
+
+priv fn edit(mut s: State, move msg: Msg) needs { ui.desktop.Host, ui.desktop.CredentialHost, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    s.status = ""
+    let password = msg is .Password
+    let test_book = msg is .TestBook
     match move msg {
         .Choose => {
-            let files = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["md", "markdown"] }) ?? { s.error = "Could not open the file picker."; return }
+            let files = ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["md", "markdown", "txt", "epub"] }) ?? { s.status = "Could not open the file picker."; return }
             let .Some(paths) = files else { return }
             if paths.is_empty() { return }
             s.source = paths[0].clone()
+            s.file = true
+            s.note = ""
             s.title = ""
             s.saved = ""
         },
-        .Title(title) => {
-            s.title = move title
+        .Paste => {
+            let result = std.sys.Process.run(std.sys.command("/usr/bin/pbpaste")) ?? { s.status = "Cannot read the clipboard."; return }
+            if result.stdout.trim().is_empty() { s.status = "Copy some Markdown text first."; return }
+            s.note = result.stdout.clone()
+            s.source = "-"
+            s.file = false
+            s.title = ""
             s.saved = ""
         },
-        .Reveal => { ui.desktop.reveal_file(s.saved) ?? { s.error = "Could not reveal the book in Finder." } },
-        .Save => {
-            let name = std.path.file_name(s.source) ?? "Book"
-            let end = name.rfind(".") ?? name.len()
-            let path = ui.desktop.save_file(ui.desktop.SaveFileOptions {
-                default_name: .Some("${name[0..end]}.epub"), allowed_extensions: ["epub"]
-            }) ?? { s.error = "Could not open the save dialog."; return }
-            let .Some(output) = path else { return }
-            let cmd = std.sys.command(s.engine)
-            cmd.args = ["convert", s.source.clone(), "-o", output.clone()]
-            if !s.title.trim().is_empty() {
-                cmd.args.push("--title")
-                cmd.args.push(s.title.trim())
-            }
-            let result = std.sys.Process.run_status(cmd) ?? { s.error = "Could not start Bloodle."; return }
-            if result.status == .Code(0) { s.saved = output.clone() }
-            else if result.stderr.contains("refusing to overwrite") { s.error = "Choose a new filename. That file already exists." }
-            else if result.stderr.contains("image embedding") { s.error = "Notes with images aren’t supported yet." }
-            else { s.error = "Check that the note contains UTF-8 text and try again." }
+        .Clear => { s.file = false; s.source = ""; s.note = ""; s.title = ""; s.saved = "" },
+        .Url(url) => { s.source = move url; s.saved = "" },
+        .Title(title) => { s.title = move title; s.saved = "" },
+        .Reveal => { ui.desktop.reveal_file(s.saved) ?? { s.status = "Could not reveal the book in Finder." } },
+        .Settings => { reload(mut s); s.page = .Settings; s.testing = false },
+        .Back => { reload(mut s); s.page = .Book; s.testing = false },
+        .Kindle(value) => s.draft.kindle = move value,
+        .Sender(value) => s.draft.sender = move value,
+        .Server(value) => s.draft.server = move value,
+        .Login(value) => s.draft.user = move value,
+        .Via(value) => {
+            if s.page == .Review { s.delivery.via = move value }
+            else { s.draft.via = move value }
         },
+        .Store | .Password => {
+            if s.broken { return }
+            let c = s.draft.clone()
+            c.kindle = c.kindle.trim()
+            c.sender = c.sender.trim()
+            c.server = c.server.trim()
+            c.user = c.user.trim()
+            if c.via == "mail" {
+                // Do not persist unsaved, hidden SMTP fields when switching back to Mail.
+                let .Some(previous) = prefs.load() else { s.status = "Cannot read config.json."; return }
+                c.server = previous.server.clone()
+                c.user = previous.user.clone()
+            } else if c.user == c.sender { c.user = "" }
+            if c.via == "smtp" && c.server.is_empty() && c.sender.ends_with("@gmail.com") { c.server = "smtps://smtp.gmail.com:465" }
+            s.status = problem(c)
+            if !s.status.is_empty() { return }
+            if password {
+                let login = if c.user.is_empty() { c.sender.clone() } else { c.user.clone() }
+                let prompt = std.sys.command("/usr/bin/osascript")
+                prompt.args = ["-e", "return text returned of (display dialog \"SMTP app password\" default answer \"\" with hidden answer with title \"Bloodle\")"]
+                let result = std.sys.Process.run_status(prompt) ?? { s.status = "Cannot open the password prompt."; return }
+                if result.status != .Code(0) {
+                    if !result.stderr.contains("-128") { s.status = "Cannot open the password prompt." }
+                    return
+                }
+                let end = result.stdout.len()
+                if end <= 1 { s.status = "No password entered."; return }
+                ui.desktop.CredentialHost.set("bloodle:${c.server}", login, result.stdout[0..end - 1]) ?? { s.status = "Could not update Keychain."; return }
+                s.status = "Password stored in Keychain. Save your settings to finish."
+                return
+            }
+            let .Some(_) = prefs.save(c) else { s.status = "Could not save settings. Check folder permissions."; return }
+            reload(mut s)
+            if !s.broken { s.page = .Book; s.status = "Settings saved. No email sent." }
+        },
+        .Review | .TestBook => {
+            if !test_book {
+                s.status = source_problem(s)
+                if !s.status.is_empty() { return }
+            }
+            reload(mut s)
+            if s.broken { return }
+            if !prefs.kindle_address(s.delivery.kindle) { s.page = .Settings; return }
+            s.testing = test_book
+            s.page = .Review
+        },
+        _ => {},
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process } {
-    let .Some(exe) = std.os.argv0_bytes() else { return 1 }
-    let dir = std.path.parent(exe.to_str() ?? return 1) ?? return 1
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dir = std.path.parent(std.sys.Process.self_path() ?? return 1) ?? return 1
     let state = State { engine: std.path.join(dir, "bloodle-cli") }
-    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        ui.app.run("Bloodle", 460.0, 300.0, move state, draw, |mut s, move msg, mut _cmds| update(mut s, move msg))
-    }
-}
-
-test "cancelling keeps the book, choosing another clears the previous title and output" {
-    provide { ui.desktop.Host.Memory, std.sys.Process.Test } {
-        let s = State { engine: "bloodle-cli", source: "/one.md", title: "One", saved: "/one.epub" }
-        ui.desktop.MemoryDesktopCtrl.push_open_reply(.None)
-        update(mut s, .Choose)
-        assert s.source == "/one.md" && s.title == "One" && s.saved == "/one.epub"
-        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/two.md"]))
-        update(mut s, .Choose)
-        assert s.source == "/two.md" && s.title.is_empty() && s.saved.is_empty()
+    reload(mut state)
+    let jobs = std.sync.Channel.new<Job>(1)
+    let results = std.sync.Channel.new<Outcome>(1)
+    provide { std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, ui.desktop.KeychainSys, ui.desktop.CredentialHost.Live } {
+        let code = scope {
+            let worker = fork {
+                loop {
+                    let job = jobs.recv() ?? break
+                    if results.send(execute(job)).is_err() { break }
+                }
+            }
+            let exit = ui.app.run("Bloodle", 520.0, 570.0, move state, draw, |mut s, move msg, mut cmds| {
+                if s.busy {
+                    if !(msg is .Poll) { return }
+                    if results.try_recv() is .Ok(result) {
+                        s.busy = false
+                        s.status = result.message.clone()
+                        s.saved = result.saved.clone()
+                        s.page = .Book
+                        s.testing = false
+                        reload(mut s)
+                    }
+                } else if msg is .Save || msg is .Send {
+                    if move prepare(mut s, msg is .Send) is .Some(job) {
+                        if jobs.try_send(move job) is .Ok(_) { s.busy = true }
+                        else { s.status = "The converter is unavailable. Restart Bloodle." }
+                    }
+                } else { edit(mut s, move msg) }
+                if s.busy { cmds.after(std.time.millis(100), .Poll) }
+            })
+            jobs.close()
+            std.tasks.Task.join_ok(move worker)
+            exit
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move results)
+        code
     }
 }

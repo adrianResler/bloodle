@@ -1,35 +1,5 @@
 namespace bloodle
 
-// Passwords never enter the settings model.
-@derive(std.Json)
-priv struct Settings {
-    kindle: str = ""
-    via: str = ""
-    sender: str = ""
-    server: str = ""
-    user: str = ""
-}
-
-priv fn config_path() -> Option<str> needs { std.sys.Env } {
-    let dir = std.sys.config_dir()?
-    .Some(std.path.join(dir, "bloodle/config.json"))
-}
-
-priv fn load_settings() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
-    let defaults = Settings { via: if std.os.target() is .MacOs { "mail" } else { "smtp" } }
-    let path = config_path() ?? return .Some(defaults)
-    if !(std.sys.Fs.exists(path) ?? return .None) { return .Some(defaults) }
-    let text = std.sys.Fs.read_text(path) ?? return .None
-    .Some(std.json.decode<Settings>(text) ?? return .None)
-}
-
-priv fn apply_env(mut config: Settings) needs { std.sys.Env } {
-    if std.sys.Env.var("BLOODLE_KINDLE") is .Some(value) { config.kindle = value.clone() }
-    if std.sys.Env.var("BLOODLE_FROM") is .Some(value) { config.sender = value.clone() }
-    if std.sys.Env.var("BLOODLE_SMTP_URL") is .Some(value) { config.server = value.clone() }
-    if std.sys.Env.var("BLOODLE_SMTP_USER") is .Some(value) { config.user = value.clone() }
-}
-
 priv fn ask(label: str, fallback: str) -> Option<str> needs { std.sys.Stdio } {
     let hint = if fallback.is_empty() { "" } else { " [$fallback]" }
     std.sys.Stdio.write_err_bytes("$label$hint: ") ?? return .None
@@ -50,12 +20,12 @@ priv fn confirm(question: str) -> bool needs { std.sys.Stdio } {
 }
 
 priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, Typography, std.os.Libc } {
-    let path = config_path() ?? return error("set HOME or XDG_CONFIG_HOME before setup")
-    let config = load_settings() ?? return error("cannot read $path; repair or move it before setup")
+    let path = prefs.config_path() ?? return error("set HOME or XDG_CONFIG_HOME before setup")
+    let config = prefs.load() ?? return error("cannot read $path; repair or move it before setup")
     std.sys.Stdio.eprintln("Bloodle setup\nFind your Kindle address in Amazon → Preferences → Personal Document Settings.\nPress Enter to keep a default, or Ctrl-C to cancel.")
     loop {
         let address = ask("Send to Kindle address", config.kindle) ?? return error("setup cancelled")
-        if kindle_address(address) {
+        if prefs.kindle_address(address) {
             config.kindle = address
             break
         }
@@ -84,7 +54,7 @@ priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             config.sender = ""
             break
         }
-        if mailbox(sender) {
+        if prefs.mailbox(sender) {
             config.sender = sender
             break
         }
@@ -94,7 +64,7 @@ priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         if config.server.is_empty() && config.sender.ends_with("@gmail.com") { config.server = "smtps://smtp.gmail.com:465" }
         loop {
             let server = ask("SMTP URL (smtps://host:465 or smtp://host:587)", config.server) ?? return error("setup cancelled")
-            if smtp_endpoint(server) {
+            if prefs.smtp_endpoint(server) {
                 config.server = server
                 break
             }
@@ -126,17 +96,10 @@ priv fn setup() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
             }
         }
     }
-    let dir = std.path.parent(path) ?? return error("invalid configuration directory")
-    std.sys.Fs.make_dir_all(dir) ?? return error("cannot create $dir")
     let saved = std.json.encode(config)
-    let file = std.sys.AtomicFile.create(path, 0o600) ?? return error("cannot create settings in $dir")
-    if (try file.write_all(saved)).is_err() {
-        std.sys.AtomicFile.abort(move file)
-        return error("cannot write $path")
-    }
-    std.sys.AtomicFile.commit(move file) ?? return error("cannot save $path")
-    std.sys.Stdio.eprintln("Saved $path")
-    apply_env(mut config)
+    let saved_path = prefs.save(config) ?? return error("cannot save $path")
+    std.sys.Stdio.eprintln("Saved $saved_path")
+    prefs.apply_env(mut config)
     if std.json.encode(config) != saved { std.sys.Stdio.eprintln("BLOODLE environment variables override your saved settings for delivery.") }
     let from = if config.sender.is_empty() { "Apple Mail's default sender" } else { config.sender.clone() }
     std.sys.Stdio.eprintln("Approve $from in Amazon's Personal Document Settings before sending.")
@@ -160,7 +123,7 @@ test "init saves only delivery settings and preserves them on cancellation" {
         let path = "/settings/bloodle/config.json"
         let saved = std.sys.Fs.read_text(path)?
         assert !saved.contains("test-only")
-        let config = load_settings() ?? fail NotFound {}
+        let config = prefs.load() ?? fail NotFound {}
         assert config.kindle == "reader@kindle.com"
         assert config.server == "smtps://smtp.gmail.com:465"
         assert config.via == "smtp"

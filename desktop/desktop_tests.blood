@@ -1,0 +1,56 @@
+namespace desktop
+
+test "cancelling keeps the book, choosing an EPUB clears the previous title and output" {
+    provide { ui.desktop.Host.Memory, ui.desktop.CredentialHost.Memory, std.sys.Process.Test, std.sys.Env.Test, std.sys.MemFs } {
+        let s = State { engine: "bloodle-cli", file: true, source: "/one.md", title: "One", saved: "/one.epub" }
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.None)
+        edit(mut s, .Choose)
+        assert s.source == "/one.md" && s.title == "One" && s.saved == "/one.epub"
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/two.epub"]))
+        edit(mut s, .Choose)
+        assert s.source == "/two.epub" && s.title.is_empty() && s.saved.is_empty()
+        assert prepare(mut s, false).is_none() && prepare(mut s, true).is_none()
+    }
+}
+
+test "desktop setup shares CLI settings without persisting overrides or invalid credentials" {
+    provide { ui.desktop.Host.Memory, ui.desktop.CredentialHost.Memory, std.sys.Process.Test, std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/settings")
+        std.sys.Env.Test.set("BLOODLE_KINDLE", "override@kindle.com")
+        let s = State { engine: "bloodle-cli", source: "https://example.org/post" }
+        edit(mut s, .Settings)
+        edit(mut s, .Kindle("reader@kindle.com"))
+        edit(mut s, .Via("smtp"))
+        edit(mut s, .Sender("me@gmail.com"))
+        edit(mut s, .Server("smtp://user:secret@example.org"))
+        edit(mut s, .Store)
+        assert s.page == .Settings && !s.status.is_empty()
+        assert !std.sys.Fs.exists("/settings/bloodle/config.json")?
+        edit(mut s, .Server(""))
+        edit(mut s, .Store)
+        let config = prefs.load() ?? fail NotFound {}
+        assert config.kindle == "reader@kindle.com" && config.server == "smtps://smtp.gmail.com:465"
+        assert s.delivery.kindle == "override@kindle.com" && s.page == .Book
+        edit(mut s, .Review)
+        edit(mut s, .Via("mail"))
+        let job = prepare(mut s, true) ?? fail NotFound {}
+        assert job.cmd.args == ["send", "https://example.org/post", "--via", "mail"]
+        edit(mut s, .Back)
+        assert s.delivery.via == "smtp"
+        edit(mut s, .TestBook)
+        let welcome = prepare(mut s, true) ?? fail NotFound {}
+        assert welcome.cmd.args[1] == "-" && welcome.input.starts_with("# Welcome to Bloodle")
+    }
+}
+
+test "the URL field cannot select a local file and conversion preserves URL and title" {
+    provide { ui.desktop.Host.Memory, std.sys.Env.Test } {
+        let s = State { engine: "bloodle-cli", source: "/private/note.md", title: "  Notes  " }
+        assert prepare(mut s, false).is_none()
+        assert ui.desktop.MemoryDesktopCtrl.save_calls().is_empty()
+        s.source = "https://example.org/a?q=1&b=2"
+        ui.desktop.MemoryDesktopCtrl.push_save_reply(.Some("/My book.epub"))
+        let job = prepare(mut s, false) ?? fail NotFound {}
+        assert job.cmd.args == ["convert", "https://example.org/a?q=1&b=2", "-o", "/My book.epub", "--title", "Notes"]
+    }
+}

@@ -22,6 +22,7 @@ Keep each change focused. Describe the user-visible result and how you checked i
 
 - `main.blood` parses commands and builds EPUBs.
 - `article.blood` extracts articles using the libxml2 bridge in `html.c`.
-- `setup.blood` handles prompts and settings. `delivery.blood` handles Apple Mail and SMTP.
+- `setup.blood` handles CLI prompts. `delivery.blood` handles Apple Mail and SMTP.
+- `prefs/` shares settings and validation across the CLI and the Blood UI app in `desktop/`.
 
 Contributions are welcome under the project's [MIT License](LICENSE).

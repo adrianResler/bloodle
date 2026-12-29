@@ -1,0 +1,4 @@
+Package {
+    name: "prefs"
+    version: "0.1.0"
+}

@@ -2,8 +2,7 @@ Package {
     name: "bloodle"
     version: "0.1.0"
     entry: "bloodle.main"
-    deps: [Dep { name: "md", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }]
-    toolchain: "0.0.26"
+    deps: [Dep { name: "md", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "prefs", source: .Path { path: "prefs" } }]
     ffi: Ffi {
         symbols: ["bloodle_*"]
         common: Link { c_sources: ["html.c", "type.c"], libs: ["xml2"] }

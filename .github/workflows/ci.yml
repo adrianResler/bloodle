@@ -38,7 +38,7 @@ jobs:
       - name: Install pinned Blood toolchain
         shell: bash
         run: |
-          version=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' package.blood)
+          version=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' workspace.blood)
           curl --compressed -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${version:?Missing toolchain pin}"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
@@ -51,6 +51,9 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build -o bloodle
+      - name: Build the desktop app
+        if: runner.os == 'macOS'
+        run: bash desktop/build.sh
 
       - name: Convert Markdown to EPUB offline
         shell: bash

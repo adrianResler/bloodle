@@ -1,0 +1,112 @@
+namespace desktop
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let peach = ui.Color.from_rgb(0xffb482, 1.0)
+    let heading = v.style(ui.Style { font: ui.Font.sized(23.0, ui.FACE_BOLD) })
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xbab8c1, 1.0)) })
+    let caption = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(peach) })
+    let button = ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), pad: ui.Insets.xy(12.0, 11.0), radius: 10.0,
+        bg: .Some(ui.Color.from_rgb(0x313136, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x424249, 1.0))
+    }
+    let secondary = v.style(button)
+    let primary = v.style(ui.Style {
+        bg: .Some(peach), hover_bg: .Some(ui.Color.from_rgb(0xffcba5, 1.0)),
+        pressed_bg: .Some(ui.Color.from_rgb(0xef9667, 1.0)), color: .Some(ui.Color.from_rgb(0x321624, 1.0)), ..button
+    })
+    let field = ui.FieldSpec { h: .Fixed(38.0), style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x444449, 1.0)) }) }
+    let row = ui.Box { gap: 10.0, align: .Center }
+    v.scroll("window", ui.Box { h: .Fill }) { mut v =>
+        let gap: f32 = if s.page == .Settings { 10.0 } else { 13.0 }
+        v.col("content", ui.Box { gap, pad: ui.Insets { top: 42.0, left: 30.0, right: 30.0, bottom: 18.0 } }) { mut v =>
+            v.row("header", ui.Box { justify: .SpaceBetween, ..row }) { mut v =>
+                v.system_symbol("book", "book.pages.fill", 32.0, 26.0, 1, .Color { color: peach })
+                let title = match s.page { .Book => "Bloodle", .Settings => "Delivery settings", .Review => "Review delivery" }
+                v.text_box("heading", title, .Fill, .Hug, heading)
+                if !s.busy {
+                    if s.page == .Book { v.button_styled("settings", "Settings", secondary, .Settings) }
+                    else { v.button_styled("back", "Cancel", secondary, .Back) }
+                }
+            }
+            if s.page == .Settings {
+                if !s.status.is_empty() { v.text_box("feedback", s.status, .Fill, .Fixed(32.0), caption) }
+            } else { v.spacer("top", .Fill, .Fixed(4.0)) }
+            if s.busy {
+                v.label_styled("Keep Bloodle open until the operation finishes.", muted)
+            } else if s.page == .Book {
+                v.text("source-label", "Source", caption)
+                if s.file || !s.note.is_empty() {
+                    v.row("source", row) { mut v =>
+                        let name = if s.file { std.path.file_name(s.source) ?? "File" } else { "Pasted Markdown · ${s.note.len()} bytes" }
+                        v.text_box("name", name, .Fill, .Hug, ui.StyleId.none())
+                        v.button_styled("clear", "Clear", secondary, .Clear)
+                    }
+                } else {
+                    v.field("url", "Paste an article URL", s.source, field) { move t => .Url(move t) }
+                }
+                v.row("pick", row) { mut v =>
+                    v.button_box("choose", "Choose Markdown or EPUB…", .Fill, .Hug, secondary, .Choose)
+                    v.button_styled("paste", "Paste Markdown", secondary, .Paste)
+                }
+                if epub(s) { v.label_styled("This EPUB will be sent unchanged.", muted) }
+                else {
+                    v.text("title-label", "Book title", caption)
+                    v.field("title", "Use the original title", s.title, field) { move t => .Title(move t) }
+                }
+                v.spacer("gap", .Fill, .Fixed(4.0))
+                v.row("actions", row) { mut v =>
+                    if !epub(s) { v.button_box("save", "Save EPUB…", .Fill, .Hug, secondary, .Save) }
+                    if prefs.kindle_address(s.delivery.kindle) { v.button_box("review", "Send to Kindle…", .Fill, .Hug, primary, .Review) }
+                    else { v.button_box("setup", "Set up Kindle…", .Fill, .Hug, primary, .Settings) }
+                }
+                if !s.saved.is_empty() { v.button_styled("finder", "Show in Finder", secondary, .Reveal) }
+                if prefs.kindle_address(s.delivery.kindle) {
+                    v.row("destination", row) { mut v =>
+                        v.text_box("address", s.delivery.kindle, .Fill, .Hug, muted)
+                        v.button_styled("test", "Send test book…", secondary, .TestBook)
+                    }
+                } else { v.label_styled("You can save books without setting up email.", muted) }
+            } else if s.page == .Settings && !s.broken {
+                v.text("kindle-label", "Send to Kindle address", caption)
+                v.field("kindle", "reader@kindle.com", s.draft.kindle, field) { move t => .Kindle(move t) }
+                v.label_styled("Approve your sender in Amazon’s Personal Document Settings.", muted)
+                v.text("via-label", "Default delivery method", caption)
+                methods(mut v, s.draft.via, primary, secondary)
+                let smtp = s.draft.via == "smtp"
+                v.field("sender", if smtp { "Sender email" } else { "Sender email (Mail’s default if blank)" }, s.draft.sender, field) { move t => .Sender(move t) }
+                if smtp {
+                    v.field("server", "SMTP URL · smtps://host:465 or smtp://host:587", s.draft.server, field) { move t => .Server(move t) }
+                    v.field("login", "SMTP username (sender email if blank)", s.draft.user, field) { move t => .Login(move t) }
+                    v.button_styled("password", "Set app password in Keychain…", secondary, .Password)
+                }
+                if s.overridden { v.label_styled("Environment variables override saved delivery settings.", muted) }
+                v.button_box("store", "Save settings", .Fill, .Hug, primary, .Store)
+            } else if s.page == .Review {
+                v.text("sending", "Book", caption)
+                let book = if s.testing { "Welcome to Bloodle · Test book" } else if s.file { std.path.file_name(s.source) ?? "File" } else if !s.note.is_empty() { "Pasted Markdown" } else { s.source.trim() }
+                v.text_box("book-name", book, .Fill, .Hug, ui.StyleId.none())
+                if !s.testing && !s.title.trim().is_empty() { v.text_box("custom", s.title, .Fill, .Hug, muted) }
+                v.text("to", "Send to", caption)
+                v.label(s.delivery.kindle)
+                v.text("via-label", "Delivery for this book", caption)
+                methods(mut v, s.delivery.via, primary, secondary)
+                let sender = if s.delivery.sender.is_empty() { "Mail’s default account" } else { s.delivery.sender.clone() }
+                v.label_styled("From: $sender", muted)
+                if !s.testing && !s.file && s.note.is_empty() { v.label_styled("The book includes the article URL, including query parameters.", muted) }
+                if problem(s.delivery).is_empty() { v.button_box("send", "Send now", .Fill, .Hug, primary, .Send) }
+                else {
+                    v.label(problem(s.delivery))
+                    v.button_styled("edit", "Edit settings", secondary, .Settings)
+                }
+            }
+            if s.page != .Settings && !s.status.is_empty() { v.text_box("message", s.status, .Fill, .Fixed(46.0), caption) }
+        }
+    }
+}
+
+priv fn methods(mut v: ui.View<Msg>, via: str, primary: ui.StyleId, secondary: ui.StyleId) {
+    v.row("via", ui.Box { gap: 10.0 }) { mut v =>
+        v.button_box("mail", "Apple Mail", .Fill, .Hug, if via == "mail" { primary } else { secondary }, .Via("mail"))
+        v.button_box("smtp", "SMTP", .Fill, .Hug, if via == "smtp" { primary } else { secondary }, .Via("smtp"))
+    }
+}

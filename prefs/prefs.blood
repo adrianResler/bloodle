@@ -1,0 +1,76 @@
+namespace prefs
+
+// Passwords never enter the settings model.
+@derive(std.Json)
+pub struct Settings {
+    kindle: str = ""
+    via: str = ""
+    sender: str = ""
+    server: str = ""
+    user: str = ""
+}
+
+pub fn config_path() -> Option<str> needs { std.sys.Env } {
+    let dir = std.sys.config_dir()?
+    .Some(std.path.join(dir, "bloodle/config.json"))
+}
+
+pub fn load() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
+    let defaults = Settings { via: if std.os.target() is .MacOs { "mail" } else { "smtp" } }
+    let path = config_path() ?? return .Some(defaults)
+    if !(std.sys.Fs.exists(path) ?? return .None) { return .Some(defaults) }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    .Some(std.json.decode<Settings>(text) ?? return .None)
+}
+
+pub fn save(config: Settings) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = config_path()?
+    let dir = std.path.parent(path) ?? return .None
+    std.sys.Fs.make_dir_all(dir) ?? return .None
+    let saved = std.json.encode(config)
+    let file = std.sys.AtomicFile.create(path, 0o600) ?? return .None
+    if (try file.write_all(saved)).is_err() {
+        std.sys.AtomicFile.abort(move file)
+        return .None
+    }
+    std.sys.AtomicFile.commit(move file) ?? return .None
+    .Some(path)
+}
+
+pub fn apply_env(mut config: Settings) needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODLE_KINDLE") is .Some(value) { config.kindle = value.clone() }
+    if std.sys.Env.var("BLOODLE_FROM") is .Some(value) { config.sender = value.clone() }
+    if std.sys.Env.var("BLOODLE_SMTP_URL") is .Some(value) { config.server = value.clone() }
+    if std.sys.Env.var("BLOODLE_SMTP_USER") is .Some(value) { config.user = value.clone() }
+}
+
+// Only bare addresses: these values become both SMTP recipients and MIME headers.
+pub fn mailbox(address: str) -> bool {
+    let parts = address.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || !parts[1].contains(".") { return false }
+    if address.contains("..") || address.ends_with(".") || address.starts_with(".") { return false }
+    for i in 0..address.len() {
+        let b = address.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '@' && b != '.' && b != '-' && b != '_' && b != '+' { return false }
+    }
+    true
+}
+
+pub fn smtp_endpoint(url: str) -> bool {
+    if !url.starts_with("smtps://") && !url.starts_with("smtp://") { return false }
+    let start: u64 = if url.starts_with("smtps://") { 8 } else { 7 }
+    let port = false
+    if url.len() == start || !std.text.is_ascii_alnum(url.byte(start)) || url.ends_with(":") { return false }
+    for i in start..url.len() {
+        let b = url.byte(i)
+        if port {
+            if !std.text.is_ascii_digit(b) { return false }
+        } else if b == ':' { port = true }
+        else if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+pub fn kindle_address(to: str) -> bool {
+    mailbox(to) && (to.ends_with("@kindle.com") || to.ends_with("@free.kindle.com"))
+}

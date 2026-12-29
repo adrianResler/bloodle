@@ -1,0 +1,73 @@
+namespace desktop
+
+priv struct Job { cmd: std.sys.Command, input: str, output: str }
+priv struct Outcome { message: str, saved: str = "" }
+
+priv fn epub(s: State) -> bool { s.file && s.source.ends_with(".epub") }
+
+priv fn source_problem(s: State) -> str {
+    if s.file || !s.note.is_empty() { return "" }
+    let url = s.source.trim()
+    if !url.starts_with("https://") && !url.starts_with("http://") { return "Enter an HTTP or HTTPS article URL or choose a file." }
+    ""
+}
+
+priv fn prepare(mut s: State, send: bool) -> Option<Job> needs { ui.desktop.Host, std.sys.Env } {
+    if send && s.page != .Review { return .None }
+    if !s.testing {
+        s.status = source_problem(s)
+        if !s.status.is_empty() { return .None }
+    }
+    let source = if s.testing { "-" } else if s.file { s.source.clone() } else { s.source.trim() }
+    let input = if s.testing { "# Welcome to Bloodle\n\nYour Kindle is ready for articles and notes." } else { s.note.clone() }
+    let cmd = std.sys.command(s.engine)
+    let output = ""
+    if send {
+        s.status = problem(s.delivery)
+        if !s.status.is_empty() { return .None }
+        cmd.args = ["send", source, "--via", s.delivery.via.clone()]
+        // Pin the reviewed recipient and sender even if another process edits config.json.
+        let env: Vec<str> = ["BLOODLE_KINDLE=${s.delivery.kindle}", "BLOODLE_FROM=${s.delivery.sender}",
+                   "BLOODLE_SMTP_URL=${s.delivery.server}", "BLOODLE_SMTP_USER=${s.delivery.user}"]
+        for key in ["HOME", "PATH", "TMPDIR", "XDG_CONFIG_HOME", "CURL_CA_BUNDLE", "BLOODLE_SMTP_PASSWORD", "LANG"] {
+            if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+        }
+        cmd.env = .Some(move env)
+        s.status = "Sending to ${s.delivery.kindle}…"
+    } else {
+        if epub(s) { return .None }
+        let name = if s.file { std.path.file_name(source) ?? "Book" } else if !input.is_empty() { "Note" } else { "Article" }
+        let end = name.rfind(".") ?? name.len()
+        let path = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+            default_name: .Some("${name[0..end]}.epub"), allowed_extensions: ["epub"]
+        }) ?? { s.status = "Could not open the save dialog."; return .None }
+        let .Some(file) = path else { return .None }
+        output = file.clone()
+        cmd.args = ["convert", source, "-o", output.clone()]
+        s.status = "Creating your EPUB…"
+    }
+    if !s.testing && !epub(s) && !s.title.trim().is_empty() {
+        cmd.args.push("--title")
+        cmd.args.push(s.title.trim())
+    }
+    .Some(Job { cmd, input, output })
+}
+
+priv fn execute(job: Job) -> Outcome needs { std.sys.Process } {
+    let child = std.sys.spawn_stdin(job.cmd) ?? return Outcome { message: "Could not start Bloodle." }
+    if !job.input.is_empty() && (try child.write_all(job.input)).is_err() {
+        std.sys.PipeChild.abort(move child)
+        return Outcome { message: "Could not pass Markdown to Bloodle." }
+    }
+    let result = std.sys.PipeChild.close(move child) ?? return Outcome { message: "No confirmation. Check your files or Outbox before retrying." }
+    if result.status == .Code(0) {
+        if !job.output.is_empty() { return Outcome { saved: job.output.clone(), message: "EPUB saved." } }
+        return Outcome { message: result.stderr.trim() }
+    }
+    let message = result.stderr.trim()
+    if message.contains("refusing to overwrite") { return Outcome { message: "Choose a new filename. That file already exists." } }
+    if message.contains("allow your terminal") { return Outcome { message: "Allow Bloodle to control Mail in System Settings → Privacy & Security → Automation." } }
+    if message.contains("Keychain") || message.contains("BLOODLE_SMTP_PASSWORD") { return Outcome { message: "Set your SMTP app password in Settings and allow Keychain access." } }
+    if message.contains("could not load a readable") { return Outcome { message: "Could not read the article. Check the URL and your connection." } }
+    Outcome { message: message.replace("bloodle: ", "") }
+}

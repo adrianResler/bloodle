@@ -123,10 +123,10 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs
         }
         i += 2
     }
-    let settings = Settings {}
+    let settings = prefs.Settings {}
     if send {
-        settings = load_settings() ?? return error("cannot read Bloodle settings; check config.json")
-        apply_env(mut settings)
+        settings = prefs.load() ?? return error("cannot read Bloodle settings; check config.json")
+        prefs.apply_env(mut settings)
         if !via.is_empty() { settings.via = via.clone() }
         if settings.via == "mail" && !(std.os.target() is .MacOs) { return error("Apple Mail requires macOS; use --via smtp") }
         if settings.via != "mail" && settings.via != "smtp" { return error("invalid delivery method; run bloodle init") }

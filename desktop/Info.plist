@@ -7,6 +7,8 @@
     <key>CFBundleIdentifier</key><string>com.adrianresler.bloodle</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Bloodle asks Mail to send the EPUB to your Kindle when you confirm delivery.</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
 </dict>
 </plist>

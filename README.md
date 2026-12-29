@@ -50,7 +50,11 @@ bash desktop/build.sh
 open .blood/Bloodle.app
 ```
 
-Choose a Markdown file, optionally enter a book title, then save to a new EPUB file. The app bundles the CLI and works offline. Use the CLI for web articles and Kindle delivery. This build is signed locally for development and isn’t notarized.
+Paste an article URL, choose a Markdown file or use **Paste Markdown** to import clipboard text. Optionally change the title, then choose **Save EPUB** for a local copy or **Send to Kindle** to review delivery. Existing EPUBs can only be sent unchanged. Markdown conversion works offline.
+
+**Set up Kindle** opens the same delivery settings as `bloodle init`. Enter your Kindle address and choose Apple Mail or SMTP. For SMTP, enter your server and sender, then use **Set app password in Keychain**. Saving settings sends nothing. Use **Send test book** to review a welcome book, or **Settings** to make changes later. On the review screen you can switch methods for one book. Only **Send now** submits email. Allow Bloodle to control Mail if macOS asks.
+
+The app bundles the CLI and shares its configuration and Keychain entries. Finder-launched apps don’t normally inherit variables from your shell. This build is signed locally for development and isn’t notarized.
 
 ## Convert without sending
 

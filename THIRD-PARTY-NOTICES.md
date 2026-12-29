@@ -1,6 +1,6 @@
 # Third-party notices
 
-Bloodle uses the [Blood 0.0.26](https://github.com/anomalyco/blood/tree/v0.0.26) standard library and the `md`, `html`, `ansi`, `image` and `zip` packages recorded in [package.lock](package.lock). Blood is copyright © 2026 Anomaly and licensed under MIT.
+Bloodle uses the [Blood 0.0.26](https://github.com/anomalyco/blood/tree/v0.0.26) standard library, `md`, `image`, `zip`, and the Blood UI packages and their dependencies recorded in [package.lock](package.lock). Blood is copyright © 2026 Anomaly and licensed under MIT.
 
 When distributing a Bloodle binary, include Bloodle's [LICENSE](LICENSE), this file and the [licenses/blood](licenses/blood) directory. It contains the pinned toolchain's original [MIT license](licenses/blood/LICENSE), [Unicode license](licenses/blood/UNICODE-LICENSE.txt) and [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md). The upstream notices cover the full toolchain, including components Bloodle doesn't use.
 

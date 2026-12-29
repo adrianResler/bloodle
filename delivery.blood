@@ -1,32 +1,5 @@
 namespace bloodle
 
-// Only bare addresses: these values become both SMTP recipients and MIME headers.
-priv fn mailbox(address: str) -> bool {
-    let parts = address.split("@")
-    if parts.len() != 2 || parts[0].is_empty() || !parts[1].contains(".") { return false }
-    if address.contains("..") || address.ends_with(".") || address.starts_with(".") { return false }
-    for i in 0..address.len() {
-        let b = address.byte(i)
-        if !std.text.is_ascii_alnum(b) && b != '@' && b != '.' && b != '-' && b != '_' && b != '+' { return false }
-    }
-    true
-}
-
-priv fn smtp_endpoint(url: str) -> bool {
-    if !url.starts_with("smtps://") && !url.starts_with("smtp://") { return false }
-    let start: u64 = if url.starts_with("smtps://") { 8 } else { 7 }
-    let port = false
-    if url.len() == start || !std.text.is_ascii_alnum(url.byte(start)) || url.ends_with(":") { return false }
-    for i in start..url.len() {
-        let b = url.byte(i)
-        if port {
-            if !std.text.is_ascii_digit(b) { return false }
-        } else if b == ':' { port = true }
-        else if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' { return false }
-    }
-    true
-}
-
 // Pass the addresses and file as argv, never as AppleScript source.
 priv const MAIL_SCRIPT: str = """
     on run argv
@@ -62,10 +35,6 @@ priv const MAIL_SCRIPT: str = """
     end run
     """
 
-priv fn kindle_address(to: str) -> bool {
-    mailbox(to) && (to.ends_with("@kindle.com") || to.ends_with("@free.kindle.com"))
-}
-
 // Keep paths, MIME headers and curl form syntax out of article-controlled names.
 priv fn epub_filename(title: str) -> str {
     let name = ""
@@ -92,14 +61,14 @@ priv fn epub_filename(title: str) -> str {
     "${name[0..last]}.epub"
 }
 
-priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.os.Libc } {
+priv fn deliver(data: [u8], title: str, settings: prefs.Settings) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.os.Libc } {
     let to = settings.kindle
     let sender = settings.sender
     let via = settings.via
-    if !kindle_address(to) {
+    if !prefs.kindle_address(to) {
         return error("run bloodle init or set BLOODLE_KINDLE to your Send to Kindle email address")
     }
-    if (via == "smtp" || !sender.is_empty()) && !mailbox(sender) { return error("set BLOODLE_FROM to an approved email address") }
+    if (via == "smtp" || !sender.is_empty()) && !prefs.mailbox(sender) { return error("set BLOODLE_FROM to an approved email address") }
 
     let name = epub_filename(title)
 
@@ -123,7 +92,7 @@ priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sy
 
     let server = settings.server
     let user = if settings.user.is_empty() { sender.clone() } else { settings.user.clone() }
-    if !smtp_endpoint(server) { return error("set BLOODLE_SMTP_URL to smtps://host:465 or smtp://host:587") }
+    if !prefs.smtp_endpoint(server) { return error("set BLOODLE_SMTP_URL to smtps://host:465 or smtp://host:587") }
     if user.is_empty() || user.contains(":") { return error("invalid BLOODLE_SMTP_USER") }
     let password = std.sys.Env.var("BLOODLE_SMTP_PASSWORD") ?? ""
     if password.is_empty() && std.os.target() is .MacOs {
@@ -163,12 +132,12 @@ priv fn deliver(data: [u8], title: str, settings: Settings) -> u8 needs { std.sy
 }
 
 test "delivery only accepts single addresses and SMTP endpoints without embedded credentials" {
-    assert mailbox("reader+books@example.org")
-    assert !mailbox("reader@example.org\r\nBcc: other@example.org")
-    assert !mailbox("a,b@kindle.com")
-    assert smtp_endpoint("smtps://smtp.example.org:465")
-    assert smtp_endpoint("smtp://mail.example.org:587")
-    assert !smtp_endpoint("https://example.org")
-    assert !smtp_endpoint("smtp://user@mail.example.org")
-    assert !smtp_endpoint("smtp://mail.example.org:587/path")
+    assert prefs.mailbox("reader+books@example.org")
+    assert !prefs.mailbox("reader@example.org\r\nBcc: other@example.org")
+    assert !prefs.mailbox("a,b@kindle.com")
+    assert prefs.smtp_endpoint("smtps://smtp.example.org:465")
+    assert prefs.smtp_endpoint("smtp://mail.example.org:587")
+    assert !prefs.smtp_endpoint("https://example.org")
+    assert !prefs.smtp_endpoint("smtp://user@mail.example.org")
+    assert !prefs.smtp_endpoint("smtp://mail.example.org:587/path")
 }

@@ -13,8 +13,8 @@ if ((${#missing[@]})); then
     time sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
 fi
 
-version=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' package.blood)
-echo "Checking Blood ${version:?Missing toolchain pin in package.blood}"
+version=$(awk -F '"' '/^[[:space:]]*toolchain:/ {print $2}' workspace.blood)
+echo "Checking Blood ${version:?Missing toolchain pin in workspace.blood}"
 if [[ $(readlink -f "$HOME/.blood/default") != "$HOME/.blood/toolchains/v$version" || ! -x $HOME/.blood/bin/blood ]]; then
     time curl --compressed -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$version"
 fi
